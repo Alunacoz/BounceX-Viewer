@@ -14,9 +14,11 @@ import sys
 import tempfile
 import zipfile
 from http.server import HTTPServer, SimpleHTTPRequestHandler
-from socketserver import ThreadingMixIn
 from pathlib import Path
+from socketserver import ThreadingMixIn
 from urllib.parse import unquote, urlparse
+
+import ossm_relay
 
 ROOT = Path(__file__).parent.parent.resolve()   # scripts/ → project root
 APP_DIR = ROOT / "app"
@@ -29,6 +31,7 @@ with open(_config_path, "r", encoding="utf-8") as _f:
     _config = json.load(_f)
 PORT = _config["managerPort"]
 HTTP_PORT = _config["httpPort"]
+OSSM_PORT = _config.get("ossmPort", 8008)
 MANAGER_URL = f"http://localhost:{PORT}/manager.html"
 
 # Increments on every write operation so the main site can detect changes
@@ -793,8 +796,8 @@ def _tally_playlist_duration(videos: list):
       3. probe the actual video file via a subprocess ffprobe if available
     Always returns a float (0.0 if truly nothing can be determined).
     """
-    import subprocess
     import shutil
+    import subprocess
 
     total = 0.0
     has_ffprobe = shutil.which('ffprobe') is not None
@@ -1083,6 +1086,7 @@ def api_export_package(handler):
 
 # ── Export token store (in-memory, one-use) ────────────────────────────────────
 import secrets
+
 _export_tokens = {}   # token -> {videos, playlists, filename}
 
 def api_export_token(handler):
@@ -1375,6 +1379,8 @@ class _ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
 
 if __name__ == "__main__":
+
+    ossm_relay.start(OSSM_PORT)
     server = _ThreadingHTTPServer(("0.0.0.0", PORT), ManagerHandler)
     try:
         server.serve_forever()

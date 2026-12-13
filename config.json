@@ -1,4 +1,5 @@
 {
   "httpPort": 8000,
-  "managerPort": 8001
+  "managerPort": 8001,
+  "ossmPort": 8008
 }

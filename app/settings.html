@@ -280,6 +280,73 @@
             </label>
           </section>
 
+          <section class="settings-section" id="ossmSection">
+            <h2 class="settings-section-title">OSSM</h2>
+            <p class="settings-hint">
+              Point OSSM Sauce firmware at this PC:
+              <b>&lt;PC IP&gt;:8008</b>
+              (config mode). Close the OSSM Sauce app first, same port. Stored
+              in this browser only.
+            </p>
+            <div class="settings-checkboxes">
+              <label class="settings-check">
+                <input type="checkbox" id="ossmEnabled" />
+                <span>Enable OSSM when opening a video</span>
+              </label>
+              <label class="settings-check">
+                <input type="checkbox" id="ossmInvert" />
+                <span>Invert direction</span>
+              </label>
+            </div>
+            <div class="settings-grid">
+              <label class="settings-row">
+                <span class="settings-label">Max speed (steps/s)</span>
+                <input type="number" id="ossmMaxSpeed" min="1000" step="1000" />
+              </label>
+              <label class="settings-row">
+                <span class="settings-label">Max accel (steps/s²)</span>
+                <input
+                  type="number"
+                  id="ossmMaxAccel"
+                  min="1000"
+                  step="10000"
+                />
+              </label>
+              <label class="settings-row">
+                <span class="settings-label">Range min (%)</span>
+                <input type="number" id="ossmRangeMin" min="0" max="100" />
+              </label>
+              <label class="settings-row">
+                <span class="settings-label">Range max (%)</span>
+                <input type="number" id="ossmRangeMax" min="0" max="100" />
+              </label>
+              <label class="settings-row">
+                <span class="settings-label">Syncing speed (steps/s)</span>
+                <input
+                  type="number"
+                  id="ossmHomingSpeed"
+                  min="100"
+                  step="100"
+                />
+              </label>
+              <label class="settings-row">
+                <span class="settings-label">
+                  Sync offset (ms, +ve = OSSM earlier)
+                </span>
+                <input type="number" id="ossmOffsetMs" step="10" />
+              </label>
+            </div>
+            <div class="settings-actions" style="margin-top: 1rem">
+              <button
+                type="button"
+                id="ossmSave"
+                class="settings-btn settings-btn-primary"
+              >
+                Save OSSM
+              </button>
+            </div>
+          </section>
+
           <div class="settings-actions">
             <button type="submit" class="settings-btn settings-btn-primary">
               Save
@@ -434,4 +501,32 @@
       loadSettings()
     </script>
   </body>
+  <script src="ossm.js"></script>
+  <script>
+    const OF = {
+      ossmEnabled: 'enabled',
+      ossmInvert: 'invert',
+      ossmMaxSpeed: 'maxSpeed',
+      ossmMaxAccel: 'maxAccel',
+      ossmRangeMin: 'rangeMin',
+      ossmRangeMax: 'rangeMax',
+      ossmHomingSpeed: 'homingSpeed',
+      ossmOffsetMs: 'offsetMs',
+    }
+    const oc = BxOssm.getConfig()
+    for (const [id, k] of Object.entries(OF)) {
+      const el = document.getElementById(id)
+      el.type === 'checkbox' ? (el.checked = !!oc[k]) : (el.value = oc[k])
+    }
+    document.getElementById('ossmSave').addEventListener('click', () => {
+      const p = {}
+      for (const [id, k] of Object.entries(OF)) {
+        const el = document.getElementById(id)
+        p[k] = el.type === 'checkbox' ? el.checked : parseFloat(el.value)
+      }
+      p.rangeMin = Math.min(p.rangeMin, p.rangeMax)
+      BxOssm.setConfig(p)
+      flashMsg('OSSM saved!')
+    })
+  </script>
 </html>
