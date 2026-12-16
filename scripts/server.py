@@ -19,7 +19,7 @@ import json
 import mimetypes
 import re
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -145,7 +145,8 @@ class BxHandler(BaseHTTPRequestHandler):
 
 
 def run(port: int, bind: str = "0.0.0.0"):
-    server = HTTPServer((bind, port), BxHandler)
+    server = ThreadingHTTPServer((bind, port), BxHandler)
+    server.daemon_threads = True
     try:
         server.serve_forever()
     except KeyboardInterrupt:

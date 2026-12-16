@@ -52,7 +52,7 @@
         </div>
 
         <form id="settingsForm" class="settings-form">
-          <section class="settings-section">
+          <section class="settings-section" data-reset-keys="pathColor ballColor bgColor bgTransparent">
             <h2 class="settings-section-title">Waveform &amp; ball</h2>
             <div class="settings-grid">
               <label class="settings-row">
@@ -93,7 +93,7 @@
             </div>
           </section>
 
-          <section class="settings-section">
+          <section class="settings-section" data-reset-keys="topLineInactive topLineActive">
             <h2 class="settings-section-title">Top border</h2>
             <div class="settings-grid">
               <label class="settings-row">
@@ -117,7 +117,7 @@
             </div>
           </section>
 
-          <section class="settings-section">
+          <section class="settings-section" data-reset-keys="bottomLineInactive bottomLineActive">
             <h2 class="settings-section-title">Bottom border</h2>
             <div class="settings-grid">
               <label class="settings-row">
@@ -141,7 +141,10 @@
             </div>
           </section>
 
-          <section class="settings-section">
+          <section
+            class="settings-section"
+            data-reset-keys="defaultOverlay defaultOverlayBg defaultFlipY defaultZoom defaultPathSpeed"
+          >
             <h2 class="settings-section-title">
               Defaults when opening a video
             </h2>
@@ -204,7 +207,7 @@
             </label>
           </section>
 
-          <section class="settings-section">
+          <section class="settings-section" data-reset-keys="effectsColorEnabled effectsTextEnabled effectsSpeedEnabled">
             <h2 class="settings-section-title">Effects</h2>
             <p
               style="font-size: 0.82rem; opacity: 0.55; margin-bottom: 0.75rem"
@@ -265,7 +268,7 @@
             </label>
           </section>
 
-          <section class="settings-section">
+          <section class="settings-section" data-reset-keys="dhMode">
             <h2 class="settings-section-title">DH Mode</h2>
             <p
               style="font-size: 0.82rem; opacity: 0.55; margin-bottom: 0.75rem"
@@ -280,13 +283,18 @@
             </label>
           </section>
 
-          <section class="settings-section" id="ossmSection">
+          <section
+            class="settings-section"
+            id="ossmSection"
+            data-reset-keys="ossmEnabled ossmInvert ossmMaxSpeed ossmMaxAccel ossmRangeMin ossmRangeMax ossmHomingSpeed ossmOffsetMs ossmDhStrokeMs"
+          >
             <h2 class="settings-section-title">OSSM</h2>
             <p class="settings-hint">
               Point OSSM Sauce firmware at this PC:
               <b>&lt;PC IP&gt;:8008</b>
               (config mode). Close the OSSM Sauce app first, same port. Stored
-              in this browser only.
+              in this browser only. Use the ± buttons to jump to the next
+              higher/lower round value, or type any value you like.
             </p>
             <div class="settings-checkboxes">
               <label class="settings-check">
@@ -301,50 +309,64 @@
             <div class="settings-grid">
               <label class="settings-row">
                 <span class="settings-label">Max speed (steps/s)</span>
-                <input type="number" id="ossmMaxSpeed" min="1000" step="1000" />
+                <input type="number" id="ossmMaxSpeed" class="settings-number" step="any" data-nudge="1000" data-min="100" />
               </label>
               <label class="settings-row">
-                <span class="settings-label">Max accel (steps/s²)</span>
-                <input
-                  type="number"
-                  id="ossmMaxAccel"
-                  min="1000"
-                  step="10000"
-                />
+                <span class="settings-label">Max acceleration (steps/s²)</span>
+                <input type="number" id="ossmMaxAccel" class="settings-number" step="any" data-nudge="10000" data-min="100" />
               </label>
               <label class="settings-row">
                 <span class="settings-label">Range min (%)</span>
-                <input type="number" id="ossmRangeMin" min="0" max="100" />
+                <input type="number" id="ossmRangeMin" class="settings-number" step="any" data-nudge="5" data-min="0" data-max="100" />
               </label>
               <label class="settings-row">
                 <span class="settings-label">Range max (%)</span>
-                <input type="number" id="ossmRangeMax" min="0" max="100" />
+                <input type="number" id="ossmRangeMax" class="settings-number" step="any" data-nudge="5" data-min="0" data-max="100" />
               </label>
               <label class="settings-row">
                 <span class="settings-label">Syncing speed (steps/s)</span>
-                <input
-                  type="number"
-                  id="ossmHomingSpeed"
-                  min="100"
-                  step="100"
-                />
+                <input type="number" id="ossmHomingSpeed" class="settings-number" step="any" data-nudge="100" data-min="10" />
               </label>
               <label class="settings-row">
                 <span class="settings-label">
-                  Sync offset (ms, +ve = OSSM earlier)
+                  Sync offset (ms, + = OSSM earlier)
                 </span>
-                <input type="number" id="ossmOffsetMs" step="10" />
+                <input type="number" id="ossmOffsetMs" class="settings-number" step="any" data-nudge="10" data-min="-5000" data-max="5000" />
+              </label>
+              <label class="settings-row">
+                <span class="settings-label">
+                  DH stroke time (ms, lower = faster)
+                </span>
+                <input type="number" id="ossmDhStrokeMs" class="settings-number" step="any" data-nudge="10" data-min="20" data-max="2000" />
               </label>
             </div>
+            <p class="settings-hint" style="margin-top: 0.75rem">
+              In DH mode the OSSM ignores the .bx waveform and does a full
+              min → max → min stroke on every circle. Stroke speed is capped by
+              Max speed, so raise Max speed or lower the stroke time to go
+              faster.
+            </p>
             <div class="settings-actions" style="margin-top: 1rem">
               <button
                 type="button"
-                id="ossmSave"
-                class="settings-btn settings-btn-primary"
+                id="ossmPreviewMin"
+                class="settings-btn settings-btn-secondary"
               >
-                Save OSSM
+                Preview min
               </button>
+              <button
+                type="button"
+                id="ossmPreviewMax"
+                class="settings-btn settings-btn-secondary"
+              >
+                Preview max
+              </button>
+              <span class="settings-hint" id="ossmPreviewMsg"></span>
             </div>
+            <p class="settings-hint" style="margin-top: 0.5rem">
+              Preview moves the rail to its min / max at the syncing speed using
+              the values above (saved or not).
+            </p>
           </section>
 
           <div class="settings-actions">
@@ -356,7 +378,7 @@
               id="resetBtn"
               class="settings-btn settings-btn-secondary"
             >
-              Reset to defaults
+              Reset ALL to defaults
             </button>
             <span class="settings-saved-msg" id="savedMsg"></span>
           </div>
@@ -366,6 +388,7 @@
 
     <script src="nav-config.js"></script>
     <script src="settings.js"></script>
+    <script src="ossm.js"></script>
     <script>
       const form = document.getElementById('settingsForm')
       const resetBtn = document.getElementById('resetBtn')
@@ -409,6 +432,7 @@
         document.getElementById('effectsSpeedEnabled').checked =
           s.effectsSpeedEnabled !== false
         document.getElementById('dhMode').checked = s.dhMode === true
+        loadOssm()
       }
 
       function rgbaToHex(rgba) {
@@ -488,45 +512,172 @@
           document.getElementById('defaultZoom').value
         defaultPathSpeedValue.textContent =
           document.getElementById('defaultPathSpeed').value + '×'
+        saveOssm()
         flashMsg('Saved!')
       })
 
       resetBtn.addEventListener('click', () => {
-        if (!confirm('Reset all settings to defaults?')) return
+        if (!confirm('Reset ALL settings to defaults?')) return
         resetSettings()
+        if (window.BxOssm) BxOssm.setConfig(BxOssm.CFG_DEFAULTS)
         loadSettings()
-        flashMsg('Reset to defaults!')
+        flashMsg('All settings reset to defaults!')
       })
+
+      // ── OSSM fields (stored separately by ossm.js) ──
+      const OSSM_FIELDS = {
+        ossmEnabled: 'enabled',
+        ossmInvert: 'invert',
+        ossmMaxSpeed: 'maxSpeed',
+        ossmMaxAccel: 'maxAccel',
+        ossmRangeMin: 'rangeMin',
+        ossmRangeMax: 'rangeMax',
+        ossmHomingSpeed: 'homingSpeed',
+        ossmOffsetMs: 'offsetMs',
+        ossmDhStrokeMs: 'dhStrokeMs',
+      }
+
+      function setField(id, value) {
+        const el = document.getElementById(id)
+        if (!el) return
+        if (el.type === 'checkbox') el.checked = !!value
+        else el.value = String(value)
+        // keep the live value labels next to sliders in sync
+        if (id === 'defaultZoom') defaultZoomValue.textContent = value
+        if (id === 'defaultPathSpeed')
+          defaultPathSpeedValue.textContent = value + '×'
+      }
+
+      function loadOssm() {
+        if (!window.BxOssm) return
+        const c = BxOssm.getConfig()
+        for (const [id, key] of Object.entries(OSSM_FIELDS)) setField(id, c[key])
+      }
+
+      /** Read the OSSM form, clamp numbers to their allowed range. */
+      function readOssm() {
+        const p = {}
+        for (const [id, key] of Object.entries(OSSM_FIELDS)) {
+          const el = document.getElementById(id)
+          if (!el) continue
+          if (el.type === 'checkbox') {
+            p[key] = el.checked
+            continue
+          }
+          let v = parseFloat(el.value)
+          if (Number.isNaN(v)) v = BxOssm.CFG_DEFAULTS[key]
+          const lo = el.dataset.min !== undefined ? parseFloat(el.dataset.min) : -Infinity
+          const hi = el.dataset.max !== undefined ? parseFloat(el.dataset.max) : Infinity
+          p[key] = Math.min(hi, Math.max(lo, v))
+        }
+        if (p.rangeMin > p.rangeMax) p.rangeMin = p.rangeMax
+        return p
+      }
+
+      function saveOssm() {
+        if (!window.BxOssm) return
+        BxOssm.setConfig(readOssm())
+        loadOssm() // show any values that were clamped
+      }
+
+      // ── ± buttons: jump to the next higher / lower round value ──
+      document.querySelectorAll('input[data-nudge]').forEach((inp) => {
+        const step = parseFloat(inp.dataset.nudge)
+        const lo = inp.dataset.min !== undefined ? parseFloat(inp.dataset.min) : -Infinity
+        const hi = inp.dataset.max !== undefined ? parseFloat(inp.dataset.max) : Infinity
+        const wrap = document.createElement('span')
+        wrap.className = 'num-nudge'
+        const mk = (txt, title, dir) => {
+          const b = document.createElement('button')
+          b.type = 'button'
+          b.textContent = txt
+          b.title = title
+          b.addEventListener('click', (e) => {
+            e.preventDefault()
+            const cur = parseFloat(inp.value)
+            const v = Number.isNaN(cur) ? 0 : cur
+            const onGrid = v % step === 0
+            let n =
+              dir > 0
+                ? onGrid ? v + step : Math.ceil(v / step) * step
+                : onGrid ? v - step : Math.floor(v / step) * step
+            inp.value = String(Math.min(hi, Math.max(lo, n)))
+          })
+          return b
+        }
+        inp.parentNode.insertBefore(wrap, inp)
+        wrap.appendChild(mk('−', 'Next lower round value', -1))
+        wrap.appendChild(inp)
+        wrap.appendChild(mk('+', 'Next higher round value', 1))
+      })
+
+      // ── Preview min / max ──
+      let previewMsgTimer = null
+      function previewMsg(text) {
+        const el = document.getElementById('ossmPreviewMsg')
+        el.textContent = text
+        clearTimeout(previewMsgTimer)
+        previewMsgTimer = setTimeout(() => (el.textContent = ''), 6000)
+      }
+      ;['Min', 'Max'].forEach((w) => {
+        const btn = document.getElementById('ossmPreview' + w)
+        btn.addEventListener('click', async () => {
+          if (!window.BxOssm) return
+          btn.disabled = true
+          previewMsg('Moving to ' + w.toLowerCase() + '…')
+          const r = await BxOssm.preview(w.toLowerCase(), readOssm())
+          previewMsg(r.ok ? 'Sent: moving to ' + w.toLowerCase() : r.reason)
+          btn.disabled = false
+        })
+      })
+
+      // ── Per-section "reset to default" arrows ──
+      const RESET_ICON =
+        '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" ' +
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
+        'stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>' +
+        '<path d="M3 3v5h5"/></svg>'
+
+      function resetSection(ids) {
+        const viewer = {}
+        const ossm = {}
+        for (const id of ids) {
+          if (id in OSSM_FIELDS) {
+            if (!window.BxOssm) continue
+            const key = OSSM_FIELDS[id]
+            ossm[key] = BxOssm.CFG_DEFAULTS[key]
+            setField(id, ossm[key])
+          } else if (id in DEFAULTS) {
+            viewer[id] = DEFAULTS[id]
+            setField(id, DEFAULTS[id])
+          }
+        }
+        // Persist only this section's keys; other sections' unsaved edits stay.
+        if (Object.keys(viewer).length) setSettings(viewer)
+        if (Object.keys(ossm).length) BxOssm.setConfig(ossm)
+      }
+
+      document
+        .querySelectorAll('.settings-section[data-reset-keys]')
+        .forEach((sec) => {
+          const ids = sec.dataset.resetKeys.split(/\s+/).filter(Boolean)
+          const btn = document.createElement('button')
+          btn.type = 'button'
+          btn.className = 'settings-section-reset'
+          btn.title = 'Reset this section to defaults'
+          btn.setAttribute('aria-label', 'Reset this section to defaults')
+          btn.innerHTML = RESET_ICON
+          btn.addEventListener('click', () => {
+            resetSection(ids)
+            const name =
+              sec.querySelector('.settings-section-title')?.textContent.trim() ||
+              'Section'
+            flashMsg(name.replace(/\s+/g, ' ') + ' reset!')
+          })
+          sec.appendChild(btn)
+        })
 
       loadSettings()
     </script>
   </body>
-  <script src="ossm.js"></script>
-  <script>
-    const OF = {
-      ossmEnabled: 'enabled',
-      ossmInvert: 'invert',
-      ossmMaxSpeed: 'maxSpeed',
-      ossmMaxAccel: 'maxAccel',
-      ossmRangeMin: 'rangeMin',
-      ossmRangeMax: 'rangeMax',
-      ossmHomingSpeed: 'homingSpeed',
-      ossmOffsetMs: 'offsetMs',
-    }
-    const oc = BxOssm.getConfig()
-    for (const [id, k] of Object.entries(OF)) {
-      const el = document.getElementById(id)
-      el.type === 'checkbox' ? (el.checked = !!oc[k]) : (el.value = oc[k])
-    }
-    document.getElementById('ossmSave').addEventListener('click', () => {
-      const p = {}
-      for (const [id, k] of Object.entries(OF)) {
-        const el = document.getElementById(id)
-        p[k] = el.type === 'checkbox' ? el.checked : parseFloat(el.value)
-      }
-      p.rangeMin = Math.min(p.rangeMin, p.rangeMax)
-      BxOssm.setConfig(p)
-      flashMsg('OSSM saved!')
-    })
-  </script>
 </html>

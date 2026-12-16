@@ -12,6 +12,14 @@
  *
  * Transport: browser ⇄ relay (scripts/ossm_relay.py) ⇄ OSSM.
  *
+ * Extras:
+ *   - scrubbing the progress bar halts the OSSM; it only re-syncs on release
+ *   - a "Syncing OSSM…" overlay shows while the rail homes to the ball position
+ *   - swapping paths mid-playback (bx dropdown, playlist track) re-syncs + resumes
+ *   - DH mode: every peak becomes a full-range stroke (min → max → min)
+ *   - non-player pages park the rail at its minimum while OSSM is enabled
+ *   - BxOssm.preview('min'|'max') for the settings page
+ *
  * Hooks into player-core.js WITHOUT editing it: wraps buildPath() (to learn the
  * raw marker data behind each path) and createPlayerEngine() (to get the video
  * element, offset, and path swaps). Load this file after player-core.js.
@@ -30,6 +38,7 @@
     invert: false, // motor direction (depth 1 = bottom)
     offsetMs: 0, // +ve = OSSM moves earlier than video
     homingSpeed: 1000, // steps/s, "syncing speed"
+    dhStrokeMs: 120, // DH mode: time for each half-stroke (lower = faster, capped by max speed)
   }
   const RAMP_ACCEL = 60000 // Sauce app drops accel for 0.8 s after PLAY
 
@@ -130,6 +139,15 @@
     prepTimer: null,
     accelTimer: null,
     btn: null,
+    scrubbing: false, // user is dragging the progress bar
+    holding: false, // startPlay is holding the video while syncing
+    inflight: null, // {ms, g, promise} of the prepare() currently running
+    overlay: null,
+    syncCount: 0,
+    idle: false, // non-player page: just park the rail at min
+    idleHomed: false,
+    peaksMs: [],
+    previewTimer: null,
   }
 
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
@@ -175,19 +193,94 @@
     S.mv = mv
   }
 
-  function setPath(markerData) {
+  const useDh = () =>
+    typeof getSettings === 'function' && getSettings().dhMode === true
+
+  /** Same rule the viewer's engine uses when no explicit peaks are supplied. */
+  function derivePeaks(path) {
+    const out = []
+    let prevDir = 0
+    for (let f = 1; f < path.length - 1; f++) {
+      if (path[f] < 0 || path[f - 1] < 0) {
+        prevDir = 0
+        continue
+      }
+      const dir = Math.sign(path[f] - path[f - 1])
+      if (dir !== 0 && prevDir !== 0 && dir !== prevDir) out.push(f)
+      if (dir !== 0) prevDir = dir
+    }
+    return out
+  }
+
+  /**
+   * DH mode: ignore the .bx waveform. At each peak (the same hit points the
+   * viewer draws as circles) dwell at min, stroke to max, stroke back to min.
+   * Stroke time is short so the firmware's speed limit is what actually sets
+   * the speed; users tune it with "Max speed" / "DH stroke time".
+   */
+  function buildDhMoves(peaksMs) {
+    const stroke = clamp(getConfig().dhStrokeMs || 120, 20, 2000)
+    const T = [...new Set(peaksMs)].sort((a, b) => a - b)
+    const mv = [{ ms: 0, d: 0, ot: 0, oe: 0, a: 0 }]
+    let last = 0
+    for (let i = 0; i < T.length; i++) {
+      const t = T[i]
+      const gapPrev = i ? t - T[i - 1] : Infinity
+      const gapNext = i < T.length - 1 ? T[i + 1] - t : Infinity
+      const rise = Math.round(Math.min(stroke, gapPrev / 2))
+      const fall = Math.round(Math.min(stroke, gapNext / 2))
+      if (t - rise > last) {
+        mv.push({ ms: t - rise, d: 0, ot: 0, oe: 0, a: 0 })
+        last = t - rise
+      }
+      const hit = Math.max(t, last + 1)
+      mv.push({ ms: hit, d: 1, ot: 0, oe: 0, a: 0 })
+      last = hit
+      if (fall > 0) {
+        mv.push({ ms: hit + fall, d: 0, ot: 0, oe: 0, a: 0 })
+        last = hit + fall
+      }
+    }
+    S.mv = mv
+    S.mk = mv.map((m) => ({ ms: m.ms, d: m.d, t: 0, e: 0, a: 0 }))
+  }
+
+  function setPath(markerData, peaks, path) {
     if (markerData === S.dataRef) return // same path (e.g. rebuilt after metadata load)
+    const wasPlaying =
+      S.enabled && S.video && !S.video.paused && !S.selfPause && !S.scrubbing
     S.dataRef = markerData || null
     haltDevice()
     S.mk = []
     S.mv = []
+    S.peaksMs = []
     if (markerData) {
       try {
-        buildMoves(markerData)
+        let pk = Array.isArray(peaks) && peaks.length ? peaks : null
+        if (!pk && path && path.length) pk = derivePeaks(path)
+        S.peaksMs = (pk || []).map((f) => Math.round((f / 60) * 1000))
+        if (useDh()) buildDhMoves(S.peaksMs)
+        else buildMoves(markerData)
       } catch (e) {
         console.warn('[ossm] could not build moves:', e)
       }
-      schedulePrepare()
+      if (wasPlaying) {
+        // Path swapped under a playing video: sync to the ball, then resume.
+        setTimeout(() => {
+          if (
+            S.enabled &&
+            S.video &&
+            !S.video.paused &&
+            !S.playing &&
+            !S.holding &&
+            !S.scrubbing &&
+            S.mv.length
+          )
+            startPlay()
+        }, 0)
+      } else {
+        schedulePrepare(true)
+      }
     }
   }
 
@@ -236,11 +329,20 @@
     if (canSend()) S.ws.send(b)
   }
 
-  async function ensureSocket() {
-    if (S.ws || !S.enabled) return
-    const cfg = window._bxConfigP ? await window._bxConfigP : null
-    if (S.ws || !S.enabled) return
-    const port = (cfg && cfg.ossmPort) || 8008
+  async function getPort() {
+    let cfg = null
+    try {
+      cfg = window._bxConfigP
+        ? await window._bxConfigP
+        : await (await fetch('/config.json', { cache: 'no-store' })).json()
+    } catch {}
+    return (cfg && cfg.ossmPort) || 8008
+  }
+
+  async function ensureSocket(force) {
+    if (S.ws || (!S.enabled && !force)) return
+    const port = await getPort()
+    if (S.ws || (!S.enabled && !force)) return
     const ws = new WebSocket(`ws://${location.hostname}:${port}/browser`)
     ws.binaryType = 'arraybuffer'
     S.ws = ws
@@ -314,12 +416,21 @@
       sendInit()
       S.inited = true
     }
+    if (S.idle) {
+      // Not in a video player: park the rail at its minimum.
+      if (!S.idleHomed) {
+        S.idleHomed = true
+        send(pU32(CMD.HOMING, 0))
+      }
+      return
+    }
     if (S.video && !S.video.paused) startPlay()
-    else schedulePrepare()
+    else schedulePrepare(true)
   }
 
   function onDeviceLost() {
     S.inited = false
+    S.idleHomed = false
     S.playing = false
     S.prepared = null
     S.gen++
@@ -364,35 +475,83 @@
     send(pCmd(CMD.PAUSE))
   }
 
-  /** Home to the path depth at `ms` and pre-load the move queue. */
-  async function prepare(ms) {
+  // ── Sync overlay ───────────────────────────────────────────────────────────
+  function ensureOverlay() {
+    if (S.overlay) return S.overlay
+    const wrap = document.getElementById('videoWrap')
+    if (!wrap) return null
+    const o = document.createElement('div')
+    o.className = 'video-overlay'
+    o.id = 'ossmSyncOverlay'
+    o.setAttribute('aria-hidden', 'true')
+    o.innerHTML =
+      '<span class="video-overlay-spinner"></span>' +
+      '<span class="video-overlay-text">Syncing OSSM…</span>'
+    wrap.appendChild(o)
+    S.overlay = o
+    return o
+  }
+
+  function showSync(delta) {
+    S.syncCount = Math.max(0, S.syncCount + delta)
+    const o = ensureOverlay()
+    if (!o) return
+    if (S.syncCount > 0) o.removeAttribute('aria-hidden')
+    else o.setAttribute('aria-hidden', 'true')
+  }
+
+  /**
+   * Home to the path depth at `ms` and pre-load the move queue.
+   * `overlay` shows the "Syncing OSSM…" overlay while it runs.
+   */
+  function prepare(ms, overlay) {
+    const target = Math.max(0, ms)
     const g = ++S.gen
     stopTick()
     S.playing = false
     S.prepared = null
-    if (!canSend() || !S.mv.length) return false
-    const target = Math.max(0, ms)
-    send(pCmd(CMD.PAUSE))
-    send(pCmd(CMD.RESET))
-    const homed = waitHoming(20000)
-    send(pU32(CMD.HOMING, posOf(depthAt(target))))
-    const ok = await homed
-    if (g !== S.gen || !ok || !canSend()) return false
-    const c = cascadeIdx(target)
-    send(movePkt(S.mv[c]))
-    let k = c + 1
-    for (; k <= c + LOOKAHEAD && k < S.mv.length; k++) send(movePkt(S.mv[k]))
-    S.next = k
-    S.prepared = { ms: target }
-    return true
+    const promise = (async () => {
+      await null // let S.inflight be assigned before any early return's finally
+      if (overlay) showSync(1)
+      try {
+        if (g !== S.gen || !canSend() || !S.mv.length) return false
+        send(pCmd(CMD.PAUSE))
+        send(pCmd(CMD.RESET))
+        const homed = waitHoming(20000)
+        send(pU32(CMD.HOMING, posOf(depthAt(target))))
+        const ok = await homed
+        if (g !== S.gen || !ok || !canSend()) return false
+        const c = cascadeIdx(target)
+        send(movePkt(S.mv[c]))
+        let k = c + 1
+        for (; k <= c + LOOKAHEAD && k < S.mv.length; k++)
+          send(movePkt(S.mv[k]))
+        S.next = k
+        S.prepared = { ms: target }
+        return true
+      } finally {
+        if (overlay) showSync(-1)
+        if (S.inflight && S.inflight.g === g) S.inflight = null
+      }
+    })()
+    S.inflight = { ms: target, g, promise }
+    return promise
   }
 
-  function schedulePrepare() {
+  function schedulePrepare(overlay) {
     clearTimeout(S.prepTimer)
-    if (!S.enabled || !S.video) return
+    if (!S.enabled || !S.video || S.idle) return
     S.prepTimer = setTimeout(() => {
-      if (S.enabled && S.video.paused && !S.playing && canSend()) prepare(pathMs())
-    }, 250)
+      if (
+        S.enabled &&
+        S.video.paused &&
+        !S.playing &&
+        !S.scrubbing &&
+        !S.holding &&
+        canSend()
+      )
+        prepare(pathMs(), !!overlay)
+    }, 200)
   }
 
   function sendPlay(ms) {
@@ -405,19 +564,42 @@
   }
 
   async function startPlay() {
-    if (!S.enabled || !canSend() || !S.mv.length) return
+    if (
+      !S.enabled ||
+      !S.video ||
+      !canSend() ||
+      !S.mv.length ||
+      S.scrubbing ||
+      S.playing ||
+      S.holding
+    )
+      return
     clearTimeout(S.prepTimer)
-    if (S.playing) return
-    const t = pathMs()
-    const fresh = S.prepared && Math.abs(S.prepared.ms - Math.max(0, t)) <= 150
-    if (!fresh) {
-      // Hold the video while the rail homes, then resume (as the Sauce app does).
+    const tt = Math.max(0, pathMs())
+    const near = (m) => Math.abs(m - tt) <= 150
+    if (!(S.prepared && near(S.prepared.ms))) {
+      // Not synced to where the ball is: hold the video, sync the rail, resume.
+      S.holding = true
       S.selfPause = true
       S.video.pause()
-      const g = S.gen + 1
-      const ok = await prepare(pathMs())
-      S.selfPause = false
-      if (ok && S.gen === g && S.enabled) S.video.play().catch(() => {})
+      let ok = false
+      try {
+        if (S.inflight && near(S.inflight.ms)) {
+          showSync(1)
+          try {
+            ok = await S.inflight.promise
+          } finally {
+            showSync(-1)
+          }
+        } else {
+          ok = await prepare(pathMs(), true)
+        }
+      } finally {
+        S.holding = false
+        S.selfPause = false
+      }
+      if (ok && S.enabled && !S.scrubbing) S.video.play().catch(() => {})
+      else if (S.enabled && !S.scrubbing && S.video.paused) schedulePrepare(true)
       return
     }
     S.playing = true
@@ -462,15 +644,16 @@
       if (S.enabled) startPlay()
     })
     v.addEventListener('pause', () => {
-      if (!S.enabled || S.selfPause) return
+      if (!S.enabled || S.selfPause || S.scrubbing) return
       haltDevice()
-      schedulePrepare()
+      schedulePrepare(false)
     })
     v.addEventListener('seeking', () => {
       if (S.enabled && !S.selfPause) haltDevice()
     })
     v.addEventListener('seeked', () => {
-      if (S.enabled && v.paused && !S.selfPause) schedulePrepare()
+      if (S.enabled && v.paused && !S.selfPause && !S.scrubbing)
+        schedulePrepare(true)
     })
     v.addEventListener('ended', () => {
       if (S.enabled) haltDevice()
@@ -489,7 +672,32 @@
         else S.waitStart = true
       }
     })
-    v.addEventListener('loadedmetadata', () => schedulePrepare())
+    v.addEventListener('loadedmetadata', () => schedulePrepare(true))
+  }
+
+  /** Progress-bar scrubbing: the rail stays still until the user lets go. */
+  function wireScrub() {
+    const pw = document.getElementById('progressWrap')
+    if (!pw) return
+    const begin = () => {
+      if (!S.enabled) return
+      S.scrubbing = true
+      clearTimeout(S.prepTimer)
+      haltDevice()
+    }
+    const end = () => {
+      if (!S.scrubbing) return
+      S.scrubbing = false
+      if (!S.enabled) return
+      if (S.video.seeking) return // the seeked/play events finish the job
+      if (S.video.paused) schedulePrepare(true)
+      else startPlay()
+    }
+    pw.addEventListener('mousedown', begin)
+    pw.addEventListener('touchstart', begin, { passive: true })
+    document.addEventListener('mouseup', end)
+    document.addEventListener('touchend', end)
+    document.addEventListener('touchcancel', end)
   }
 
   // ── UI ─────────────────────────────────────────────────────────────────────
@@ -514,10 +722,13 @@
     if (on) {
       ensureSocket()
       if (S.video && !S.video.paused) startPlay()
-      else schedulePrepare()
+      else schedulePrepare(true)
     } else {
       haltDevice()
-      closeSocket()
+      send(pU32(CMD.HOMING, 0)) // park at min before letting go
+      setTimeout(() => {
+        if (!S.enabled) closeSocket()
+      }, 250)
     }
     updateBtn()
   }
@@ -563,12 +774,13 @@
         return origSetOffset.apply(this, arguments)
       }
       const origLoad = engine.loadBxData
-      engine.loadBxData = function (path) {
-        setPath(markerByPath.get(path) || null)
+      engine.loadBxData = function (path, frames, effects, peaks) {
+        setPath(markerByPath.get(path) || null, peaks, path)
         return origLoad.apply(this, arguments)
       }
 
       wireVideo(opts.video)
+      wireScrub()
       injectButton()
       let on = getConfig().enabled
       try {
@@ -590,5 +802,63 @@
     }
   })
 
-  window.BxOssm = { getConfig, setConfig, CFG_DEFAULTS }
+  // ── Settings-page preview ──────────────────────────────────────────────────
+  function waitFor(cond, ms) {
+    return new Promise((resolve) => {
+      const t0 = Date.now()
+      const iv = setInterval(() => {
+        if (cond()) {
+          clearInterval(iv)
+          resolve(true)
+        } else if (Date.now() - t0 > ms) {
+          clearInterval(iv)
+          resolve(false)
+        }
+      }, 50)
+    })
+  }
+
+  /**
+   * Move the rail to its min or max (per the supplied, possibly unsaved,
+   * settings) at the syncing speed. Resolves {ok, reason}.
+   */
+  async function preview(which, override) {
+    const c = { ...getConfig(), ...(override || {}) }
+    await ensureSocket(true)
+    if (!(await waitFor(() => S.ws && S.ws.readyState === 1, 3000)))
+      return { ok: false, reason: 'Could not reach the OSSM relay.' }
+    if (!(await waitFor(() => canSend(), 3000)))
+      return { ok: false, reason: 'No OSSM connected to the relay.' }
+    send(pU32(CMD.SET_SPEED_LIMIT, c.maxSpeed))
+    send(pU32(CMD.SET_GLOBAL_ACCELERATION, c.maxAccel))
+    send(pRange(0, Math.round(clamp(c.rangeMin, 0, 100) * 100)))
+    send(pRange(1, Math.round(clamp(c.rangeMax, 0, 100) * 100)))
+    send(pU32(CMD.SET_HOMING_SPEED, c.homingSpeed))
+    S.inited = false // saved settings get re-applied on the next init
+    send(pU32(CMD.HOMING, which === 'max' ? 10000 : 0))
+    clearTimeout(S.previewTimer)
+    S.previewTimer = setTimeout(() => {
+      if (!S.enabled) closeSocket()
+    }, 10000)
+    return { ok: true }
+  }
+
+  // Non-player pages: while OSSM is enabled, park the rail at its minimum.
+  function bootIdle() {
+    if (document.getElementById('playerLayout')) return
+    let on = getConfig().enabled
+    try {
+      const ss = sessionStorage.getItem('bx_ossm_on')
+      if (ss !== null) on = ss === '1'
+    } catch {}
+    if (!on) return
+    S.enabled = true
+    S.idle = true
+    ensureSocket()
+  }
+  if (document.readyState === 'loading')
+    document.addEventListener('DOMContentLoaded', bootIdle)
+  else bootIdle()
+
+  window.BxOssm = { getConfig, setConfig, CFG_DEFAULTS, preview }
 })()

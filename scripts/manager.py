@@ -355,6 +355,109 @@ def api_delete_playlist(folder_id: str):
     return {"deleted": folder_id, "type": "playlist"}, 200
 
 
+# ── API: bulk delete + prune ───────────────────────────────────────────────────
+
+def _valid_id(x) -> bool:
+    return isinstance(x, str) and bool(x) and "/" not in x and "\\" not in x and x not in (".", "..")
+
+
+def _read_json_body(handler):
+    content_length = int(handler.headers.get("Content-Length", 0))
+    if content_length == 0:
+        return None, ({"error": "Empty request body"}, 400)
+    raw = _read_body(handler.rfile, content_length)
+    try:
+        return json.loads(raw), None
+    except json.JSONDecodeError as e:
+        return None, ({"error": f"Invalid JSON: {e}"}, 400)
+
+
+def _delete_entries(base: Path, ids: list):
+    """
+    Delete several folders and drop them from base/manifest.json with a single
+    manifest write. Returns (deleted, failed) where failed = [{id, reason}].
+    """
+    manifest_path = base / "manifest.json"
+    manifest = read_json(manifest_path) if manifest_path.exists() else []
+    deleted, failed = [], []
+    for fid in ids:
+        if not _valid_id(fid):
+            failed.append({"id": str(fid), "reason": "invalid id"})
+            continue
+        if fid not in manifest:
+            failed.append({"id": fid, "reason": "not in manifest"})
+            continue
+        folder = base / fid
+        try:
+            if folder.exists():
+                shutil.rmtree(folder)
+            deleted.append(fid)
+        except OSError as e:
+            failed.append({"id": fid, "reason": str(e)})
+    if deleted:
+        gone = set(deleted)
+        write_json(manifest_path, [m for m in manifest if m not in gone])
+        bump_version()
+    return deleted, failed
+
+
+def api_delete_many(handler, section: str):
+    body, err = _read_json_body(handler)
+    if err:
+        return err
+    ids = body.get("ids") if isinstance(body, dict) else None
+    if not isinstance(ids, list) or not ids:
+        return {"error": "Expected {\"ids\": [..]}"}, 400
+    base = VIDEO_BASE if section == "videos" else PLAYLIST_BASE
+    deleted, failed = _delete_entries(base, ids)
+    return {"deleted": deleted, "failed": failed}, 200
+
+
+def _is_bx_problem(errors) -> bool:
+    return any(
+        e.startswith("bx file missing") or e == "no bxFiles set in meta.json"
+        for e in errors
+    )
+
+
+def api_prune_videos(handler):
+    """
+    Remove videos with major problems from the manifest.
+      folderMissing (default true): manifest entry whose folder is gone
+      bxMissing     (default false): folder exists but its .bx file(s) are
+                                     missing / unset -> folder is DELETED too
+    dryRun=true only reports what would be removed.
+    """
+    body, err = _read_json_body(handler)
+    if err:
+        return err
+    body = body if isinstance(body, dict) else {}
+    folder_missing = bool(body.get("folderMissing", True))
+    bx_missing = bool(body.get("bxMissing", False))
+    dry = bool(body.get("dryRun", False))
+
+    data, status = api_videos()
+    if status != 200:
+        return data, status
+
+    targets = []  # {id, reason}
+    for v in data:
+        fid = v.get("_folder")
+        errors = v.get("_errors", [])
+        if not fid:
+            continue
+        if folder_missing and "video folder missing" in errors:
+            targets.append({"id": fid, "reason": "video folder missing"})
+        elif bx_missing and _is_bx_problem(errors):
+            targets.append({"id": fid, "reason": "missing .bx file(s)"})
+
+    if dry:
+        return {"targets": targets, "dryRun": True}, 200
+
+    deleted, failed = _delete_entries(VIDEO_BASE, [t["id"] for t in targets])
+    return {"pruned": deleted, "failed": failed, "targets": targets}, 200
+
+
 # ── API: read meta ─────────────────────────────────────────────────────────────
 
 def api_read_meta(section: str, folder_id: str):
@@ -1289,6 +1392,21 @@ class ManagerHandler(SimpleHTTPRequestHandler):
         if path == "/manager-api/import":
             try:
                 self._send_json(*api_import(self))
+            except Exception as e:
+                self._send_json({"error": str(e)}, 500)
+        elif path == "/manager-api/videos/prune":
+            try:
+                self._send_json(*api_prune_videos(self))
+            except Exception as e:
+                self._send_json({"error": str(e)}, 500)
+        elif path == "/manager-api/videos/delete-many":
+            try:
+                self._send_json(*api_delete_many(self, "videos"))
+            except Exception as e:
+                self._send_json({"error": str(e)}, 500)
+        elif path == "/manager-api/playlists/delete-many":
+            try:
+                self._send_json(*api_delete_many(self, "playlists"))
             except Exception as e:
                 self._send_json({"error": str(e)}, 500)
         elif path == "/manager-api/videos/create":
