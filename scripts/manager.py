@@ -242,8 +242,14 @@ def api_import(handler):
 
         def find_section_dirs(section: str) -> list[Path]:
             """Return all direct-child folders inside every '<section>/' dir found."""
+            # Only <root>/<section> or <root>/<wrapper>/<section> — a deeper
+            # search would also grab a folder that merely happens to be named
+            # "videos" inside someone's video package.
+            candidates = [tmp_path / section] + [
+                d / section for d in sorted(tmp_path.iterdir()) if d.is_dir()
+            ]
             results = []
-            for section_dir in tmp_path.rglob(section):
+            for section_dir in candidates:
                 if section_dir.is_dir():
                     results.extend(
                         p for p in section_dir.iterdir() if p.is_dir()
@@ -328,6 +334,7 @@ def api_delete_video(folder_id: str):
     manifest.remove(folder_id)
     write_json(manifest_path, manifest)
     bump_version()
+    _update_playlist_refs(folder_id, None)
     return {"deleted": folder_id, "type": "video"}, 200
 
 
@@ -353,6 +360,51 @@ def api_delete_playlist(folder_id: str):
     write_json(manifest_path, manifest)
     bump_version()
     return {"deleted": folder_id, "type": "playlist"}, 200
+
+
+# ── Playlist reference upkeep ──────────────────────────────────────────────────
+
+def _update_playlist_refs(old_id: str, new_id=None):
+    """
+    Keep playlists consistent when a video folder is renamed (new_id given) or
+    deleted (new_id None): rewrite/remove its entry in every playlist and
+    refresh each affected playlist's total duration.
+    """
+    manifest_path = PLAYLIST_BASE / "manifest.json"
+    if not manifest_path.exists():
+        return
+    changed_any = False
+    for pl_id in read_json(manifest_path):
+        meta_path = PLAYLIST_BASE / pl_id / "meta.json"
+        try:
+            meta = read_json(meta_path)
+        except Exception:
+            continue
+        vids = meta.get("videos")
+        if not isinstance(vids, list):
+            continue
+        out, changed = [], False
+        for e in vids:
+            vid = e if isinstance(e, str) else (e.get("id") or e.get("videoId"))
+            if vid != old_id:
+                out.append(e)
+                continue
+            changed = True
+            if new_id is None:
+                continue
+            if isinstance(e, str):
+                out.append(new_id)
+            else:
+                e = dict(e)
+                e["id" if "id" in e else "videoId"] = new_id
+                out.append(e)
+        if changed:
+            meta["videos"] = out
+            meta["totalDurationSecs"] = round(_tally_playlist_duration(out), 3)
+            write_json(meta_path, meta)
+            changed_any = True
+    if changed_any:
+        bump_version()
 
 
 # ── API: bulk delete + prune ───────────────────────────────────────────────────
@@ -398,6 +450,9 @@ def _delete_entries(base: Path, ids: list):
         gone = set(deleted)
         write_json(manifest_path, [m for m in manifest if m not in gone])
         bump_version()
+        if base == VIDEO_BASE:
+            for fid in deleted:
+                _update_playlist_refs(fid, None)
     return deleted, failed
 
 
@@ -824,13 +879,22 @@ def api_update_video(handler, folder_id: str):
                     idx = manifest.index(folder_id)
                     manifest[idx] = new_folder_id
                     write_json(manifest_path, manifest)
+            _update_playlist_refs(folder_id, new_folder_id)
+
+        # What was on disk BEFORE this save. The client's meta only carries
+        # videoFile/thumbnail when they are NOT being replaced, so the old
+        # names must come from the stored meta.json to clean up properly.
+        try:
+            old_meta = read_json(folder_path / 'meta.json')
+        except Exception:
+            old_meta = {}
 
         try:
             # ── Video file (optional replacement) ──────────────────────────────
             if 'video' in files:
                 video_filename, video_tmp = files['video']
                 if video_filename and video_tmp:
-                    old_video = meta.get('videoFile')
+                    old_video = old_meta.get('videoFile')
                     if old_video and old_video != video_filename:
                         old_path = folder_path / old_video
                         if old_path.exists():
@@ -842,7 +906,7 @@ def api_update_video(handler, folder_id: str):
             if 'thumbnail' in files:
                 thumb_filename, thumb_tmp = files['thumbnail']
                 if thumb_filename and thumb_tmp:
-                    old_thumb = meta.get('thumbnail')
+                    old_thumb = old_meta.get('thumbnail')
                     if old_thumb and old_thumb != thumb_filename:
                         old_path = folder_path / old_thumb
                         if old_path.exists():
@@ -868,6 +932,16 @@ def api_update_video(handler, folder_id: str):
                             bx_files_meta.append({"label": label, "file": existing_name})
                 if bx_files_meta:
                     meta['bxFiles'] = bx_files_meta
+                    # Remove .bx files this save dropped from the video
+                    kept = {b['file'] for b in bx_files_meta}
+                    old_bx = [b.get('file') for b in (old_meta.get('bxFiles') or []) if isinstance(b, dict)]
+                    if old_meta.get('bxFile'):
+                        old_bx.append(old_meta['bxFile'])
+                    for name in old_bx:
+                        if name and name not in kept:
+                            stale = folder_path / name
+                            if stale.is_file() and stale.suffix.lower() == '.bx':
+                                stale.unlink()
 
             # Font files — new uploads only; existing font files left in place
             fidx = 0
@@ -1076,10 +1150,15 @@ def api_update_playlist(handler, folder_id: str):
                     write_json(manifest_path, manifest)
 
         try:
+            old_pl_meta = read_json(folder_path / 'meta.json')
+        except Exception:
+            old_pl_meta = {}
+
+        try:
             if 'thumbnail' in files:
                 thumb_filename, thumb_tmp = files['thumbnail']
                 if thumb_filename and thumb_tmp:
-                    old_thumb = meta.get('thumbnail')
+                    old_thumb = old_pl_meta.get('thumbnail')
                     if old_thumb and old_thumb != thumb_filename:
                         old_path = folder_path / old_thumb
                         if old_path.exists():
@@ -1189,8 +1268,16 @@ def api_export_package(handler):
 
 # ── Export token store (in-memory, one-use) ────────────────────────────────────
 import secrets
+import time
 
-_export_tokens = {}   # token -> {videos, playlists, filename}
+_export_tokens = {}   # token -> {videos, playlists, filename, created}
+_EXPORT_TOKEN_TTL = 300  # seconds
+
+
+def _purge_export_tokens():
+    cutoff = time.time() - _EXPORT_TOKEN_TTL
+    for t in [t for t, j in _export_tokens.items() if j.get("created", 0) < cutoff]:
+        _export_tokens.pop(t, None)
 
 def api_export_token(handler):
     """POST: store export job, return a one-use token."""
@@ -1214,11 +1301,13 @@ def api_export_token(handler):
         if '/' in pid or '\\' in pid or pid in ('.', '..'):
             return {"error": f"Invalid playlist id: {pid}"}, 400
 
+    _purge_export_tokens()
     token = secrets.token_urlsafe(32)
     _export_tokens[token] = {
         "videos":    video_ids,
         "playlists": playlist_ids,
         "filename":  body.get("filename", "package"),
+        "created":   time.time(),
     }
     return {"token": token}, 200
 
@@ -1285,6 +1374,7 @@ _STORED_EXTS = {
 
 def api_export_download(handler, token):
     """GET: consume token, stream zip directly to browser via chunked encoding."""
+    _purge_export_tokens()
     job = _export_tokens.pop(token, None)
     if job is None:
         return {"error": "Invalid or expired token"}, 404

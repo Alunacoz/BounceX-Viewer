@@ -19,6 +19,7 @@ import json
 import mimetypes
 import re
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -30,6 +31,9 @@ _ROOT_PREFIXES = ("/videos/", "/playlists/")
 _ROOT_EXACT    = {"/config.json"}
 
 CHUNK = 1024 * 1024  # 1 MB read chunks
+
+# Changes on every server start; the page uses it to version the service worker.
+SW_VERSION = int(time.time())
 
 
 def resolve(url_path: str) -> Path:
@@ -51,7 +55,29 @@ class BxHandler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self._serve(send_body=False)
 
+    def _serve_config(self, send_body: bool):
+        try:
+            with open(ROOT / "config.json", encoding="utf-8") as f:
+                cfg = json.load(f)
+        except Exception:
+            cfg = {}
+        cfg["swVersion"] = SW_VERSION
+        body = json.dumps(cfg).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if send_body:
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
     def _serve(self, send_body: bool):
+        if urlparse(self.path).path == "/config.json":
+            self._serve_config(send_body)
+            return
         path = resolve(urlparse(self.path).path)
         if path.is_dir():
             path = path / "index.html"

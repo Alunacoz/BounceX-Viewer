@@ -3250,7 +3250,19 @@
       }
 
       // ── Load ─────────────────────────────────────────────────────────────
+      // Last library version the lists were built from (manager bumps it on every write)
+      let _mgrVersion = null
+      async function fetchMgrVersion() {
+        try {
+          const r = await fetch(`${API}/manager-api/version`, { cache: 'no-store' })
+          return (await r.json()).version
+        } catch {
+          return null
+        }
+      }
+
       async function loadAll(newVideoIds = [], newPlaylistIds = []) {
+        _mgrVersion = await fetchMgrVersion()
         showLoading('videoList')
         showLoading('playlistList')
         await Promise.all([
@@ -3650,7 +3662,6 @@
           .replace(/"/g, '&quot;')
       }
 
-      loadAll()
 
       // ── Create / Edit Video ───────────────────────────────────────────────
       let _pkgVideoFile = null
@@ -4501,8 +4512,12 @@
       window.addEventListener('pageshow', (e) => {
         if (e.persisted) loadAll()
       })
-      document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) loadAll()
+      // Only rebuild the lists when the library actually changed while the tab
+      // was away; an unconditional reload threw away scroll position and state.
+      document.addEventListener('visibilitychange', async () => {
+        if (document.hidden) return
+        const v = await fetchMgrVersion()
+        if (v !== null && v !== _mgrVersion) loadAll()
       })
 
       // ── Prevent global drop overlay from firing inside playlist panel ────

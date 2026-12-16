@@ -148,7 +148,12 @@
     idleHomed: false,
     peaksMs: [],
     previewTimer: null,
+    hasControl: false, // this tab has sent commands and was not preempted
+    note: '', // shown on the button when OSSM is off for a special reason
+    clock: null, // {ms, wall}: where the device's play clock should be
+    lastDriftCheck: 0,
   }
+  const DRIFT_MS = 100 // re-PLAY when device and video clocks differ by more
 
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
 
@@ -326,7 +331,9 @@
   // ── Socket ─────────────────────────────────────────────────────────────────
   const canSend = () => !!(S.ws && S.ws.readyState === 1 && S.deviceUp)
   function send(b) {
-    if (canSend()) S.ws.send(b)
+    if (!canSend()) return
+    S.hasControl = true
+    S.ws.send(b)
   }
 
   async function getPort() {
@@ -343,7 +350,11 @@
     if (S.ws || (!S.enabled && !force)) return
     const port = await getPort()
     if (S.ws || (!S.enabled && !force)) return
-    const ws = new WebSocket(`ws://${location.hostname}:${port}/browser`)
+    // ?idle=1 tells the relay this is a non-player page: it may park the rail
+    // but must never steal the device from a tab that is actually playing.
+    const ws = new WebSocket(
+      `ws://${location.hostname}:${port}/browser${S.idle ? '?idle=1' : ''}`,
+    )
     ws.binaryType = 'arraybuffer'
     S.ws = ws
     ws.onopen = updateBtn
@@ -353,6 +364,10 @@
         try {
           msg = JSON.parse(ev.data)
         } catch {
+          return
+        }
+        if (msg.type === 'preempted') {
+          releaseControl()
           return
         }
         if (msg.type === 'status') {
@@ -458,8 +473,35 @@
     })
   }
 
+  /** Another tab took over the device: go quiet WITHOUT sending anything. */
+  function releaseControl() {
+    S.enabled = false
+    S.hasControl = false
+    S.note = 'in use by another tab'
+    try {
+      sessionStorage.setItem('bx_ossm_on', '0')
+    } catch {}
+    S.gen++
+    S.playing = false
+    S.waitStart = false
+    S.stalled = false
+    S.prepared = null
+    S.clock = null
+    clearTimeout(S.accelTimer)
+    clearTimeout(S.prepTimer)
+    stopTick()
+    if (S.homingResolve) {
+      const r = S.homingResolve
+      S.homingResolve = null
+      r(false)
+    }
+    closeSocket()
+    updateBtn()
+  }
+
   function haltDevice() {
     S.gen++
+    S.clock = null
     S.playing = false
     S.waitStart = false
     S.stalled = false
@@ -557,6 +599,7 @@
   function sendPlay(ms) {
     send(pU32(CMD.SET_GLOBAL_ACCELERATION, RAMP_ACCEL))
     send(pPlay(Math.max(0, ms)))
+    S.clock = { ms: Math.max(0, ms), wall: performance.now() }
     clearTimeout(S.accelTimer)
     S.accelTimer = setTimeout(() => {
       if (S.playing) send(pU32(CMD.SET_GLOBAL_ACCELERATION, getConfig().maxAccel))
@@ -612,12 +655,35 @@
     startTick()
   }
 
+  /**
+   * Feeding the move queue must not stall when the tab is in the background:
+   * browsers throttle main-thread timers there (down to ~1/min after a few
+   * minutes) but a Worker's timer keeps running. Falls back to setInterval.
+   */
+  function makeTicker(cb, ms) {
+    try {
+      const url = URL.createObjectURL(
+        new Blob([`setInterval(() => postMessage(0), ${ms})`], {
+          type: 'text/javascript',
+        }),
+      )
+      const w = new Worker(url)
+      w.onmessage = cb
+      return () => {
+        w.terminate()
+        URL.revokeObjectURL(url)
+      }
+    } catch {
+      const id = setInterval(cb, ms)
+      return () => clearInterval(id)
+    }
+  }
   function startTick() {
     if (S.tick) return
-    S.tick = setInterval(onTick, 25)
+    S.tick = makeTicker(onTick, 25)
   }
   function stopTick() {
-    if (S.tick) clearInterval(S.tick)
+    if (S.tick) S.tick()
     S.tick = null
   }
 
@@ -630,6 +696,19 @@
         sendPlay(Math.round(t))
       }
       return
+    }
+    // Device and video run on separate clocks; once a second, make sure they
+    // still agree and re-issue PLAY at the video's time if they have drifted.
+    const now = performance.now()
+    if (S.clock && now - S.lastDriftCheck > 1000) {
+      S.lastDriftCheck = now
+      if (S.video.playbackRate === 1) {
+        const deviceMs = S.clock.ms + (now - S.clock.wall)
+        if (Math.abs(t - deviceMs) > DRIFT_MS) {
+          send(pPlay(Math.round(t)))
+          S.clock = { ms: t, wall: now }
+        }
+      }
     }
     const cur = cascadeIdx(t)
     while (S.next < S.mv.length && S.next <= cur + LOOKAHEAD) {
@@ -661,6 +740,7 @@
     v.addEventListener('waiting', () => {
       if (S.enabled && S.playing && !S.stalled) {
         S.stalled = true
+        S.clock = null
         send(pCmd(CMD.PAUSE))
       }
     })
@@ -704,7 +784,7 @@
   function updateBtn() {
     const b = S.btn
     if (!b) return
-    let text = 'ossm: off'
+    let text = S.note ? 'ossm: other tab' : 'ossm: off'
     if (S.enabled) {
       if (!S.ws || S.ws.readyState !== 1) text = 'ossm: connecting…'
       else if (!S.deviceUp) text = 'ossm: no device'
@@ -716,6 +796,7 @@
 
   function setEnabled(on) {
     S.enabled = on
+    if (on) S.note = ''
     try {
       sessionStorage.setItem('bx_ossm_on', on ? '1' : '0')
     } catch {}
@@ -795,7 +876,9 @@
 
   // Best effort: stop the motor if the tab closes mid-stroke.
   window.addEventListener('pagehide', () => {
-    if (S.enabled && S.ws && S.ws.readyState === 1) {
+    // Only the tab that actually drives the device may pause it; a background
+    // tab closing must not interrupt the one that is playing.
+    if (S.enabled && !S.idle && S.hasControl && S.ws && S.ws.readyState === 1) {
       try {
         S.ws.send(pCmd(CMD.PAUSE))
       } catch {}

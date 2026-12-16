@@ -1102,16 +1102,34 @@ function createPlayerEngine(opts) {
       video.currentTime = Math.min(video.duration || 0, video.currentTime + 5)
   })
 
+  // Space is handled on keydown. Without this, a focused <button> would ALSO
+  // fire its click on keyup, so Space would toggle play and the button.
+  document.addEventListener('keyup', (e) => {
+    if (e.code !== 'Space') return
+    const tag = e.target.tagName
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
+    e.preventDefault()
+  })
+
   // ── Video state events ──────────────────────────────────────────────────────
   video.addEventListener('seeking', () => {
+    // Only capture "was it playing?" on the FIRST seeking of a series. Each
+    // seeking pauses the video, so on a rapid second seek `!video.paused` is
+    // false and would wipe the real answer, leaving the video paused.
+    if (!isSeeking) wasPlayingBeforeSeek = !video.paused
     isSeeking = true
-    wasPlayingBeforeSeek = !video.paused
     video.pause()
     clearTimeout(seekingLongTimer)
     seekingLongTimer = setTimeout(() => {
       seekingLongTimer = null
     }, 2500)
     if (onSeeking) onSeeking()
+  })
+
+  // A new source (video.load()) aborts any seek without firing 'seeked'.
+  video.addEventListener('emptied', () => {
+    isSeeking = false
+    wasPlayingBeforeSeek = false
   })
 
   video.addEventListener('seeked', () => {
@@ -1158,6 +1176,8 @@ function createPlayerEngine(opts) {
 
   // ── Progress bar scrubbing ──────────────────────────────────────────────────
   function seekTo(clientX) {
+    // Duration unknown (metadata not loaded yet): ignore instead of jumping to 0
+    if (!Number.isFinite(video.duration) || video.duration <= 0) return
     const rect = progressWrap.getBoundingClientRect()
     const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
     video.currentTime = pct * (video.duration || 0)

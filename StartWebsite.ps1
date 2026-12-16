@@ -61,10 +61,6 @@ if (-not (Test-Path "venv\Scripts\python.exe")) {
 
 $py = "$PSScriptRoot\venv\Scripts\python.exe"
 
-if (Test-Path "scripts\bump-sw.py") {
-    & $py scripts\bump-sw.py 2>$null
-}
-
 $configRaw = Get-Content "config.json" -Raw | ConvertFrom-Json
 $httpPort = $configRaw.httpPort
 $managerPort = $configRaw.managerPort

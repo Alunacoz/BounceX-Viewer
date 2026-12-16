@@ -9,6 +9,10 @@
  * normally so the app works offline and loads faster on repeat visits.
  */
 
+// Cache name comes from the ?v= query on the registration URL (player.js sets
+// it from a value the server generates on every start). No file has to be
+// rewritten at launch, so the working tree stays clean for `git pull`.
+  'bx-video-v' + (new URL(self.location.href).searchParams.get('v') || '0')
 
 function isVideoRequest(url) {
   try {

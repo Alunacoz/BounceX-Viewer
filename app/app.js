@@ -212,6 +212,12 @@ function buildFilterBar() {
     { key: 'tags', label: 'Tags', items: generalTags, searchable: true },
   ]
 
+  // Forget active filter values whose item no longer exists in the library
+  groups.forEach(({ key, items }) => {
+    for (const v of [...activeFilters[key]])
+      if (!items.includes(v)) activeFilters[key].delete(v)
+  })
+
   groups.forEach(({ key, label, items, searchable }) => {
     const wrap = document.createElement('div')
     wrap.className = 'filter-dropdown-wrap'
@@ -258,6 +264,9 @@ function buildFilterBar() {
       const cb = document.createElement('input')
       cb.type = 'checkbox'
       cb.value = item
+      // Rebuilds (refresh button, manager live-reload) must keep showing the
+      // filters that are still active instead of silently unchecking them.
+      cb.checked = activeFilters[key].has(item)
       cb.addEventListener('change', () => {
         if (cb.checked) activeFilters[key].add(item)
         else activeFilters[key].delete(item)
@@ -309,9 +318,16 @@ function buildFilterBar() {
   })
   container.appendChild(resetAll)
 
-  document.addEventListener('click', closeAllPanels)
-  container.addEventListener('click', (e) => e.stopPropagation())
+  groups.forEach(({ key }) => updateFilterBadge(key))
+
+  // Bind once: buildFilterBar runs on every refresh / live reload.
+  if (!_filterListenersBound) {
+    _filterListenersBound = true
+    document.addEventListener('click', closeAllPanels)
+    container.addEventListener('click', (e) => e.stopPropagation())
+  }
 }
+let _filterListenersBound = false
 
 function closeAllPanels() {
   document
@@ -417,6 +433,25 @@ function renderGrid() {
   })
 }
 
+// ── Duration probe queue (max 3 concurrent) ───────────────────────────────
+const PROBE_MAX = 3
+const _probeQueue = []
+let _probeActive = 0
+function enqueueProbe(task) {
+  _probeQueue.push(task)
+  pumpProbes()
+}
+function pumpProbes() {
+  while (_probeActive < PROBE_MAX && _probeQueue.length) {
+    const task = _probeQueue.shift()
+    _probeActive++
+    task(() => {
+      _probeActive--
+      pumpProbes()
+    })
+  }
+}
+
 function secsToTimecode(secs) {
   const s = Math.floor(secs)
   const mm = String(Math.floor(s / 60)).padStart(2, '0')
@@ -493,28 +528,49 @@ function buildCard(v) {
   `,
   )
 
-  // If duration wasn't in meta.json, probe the video file for it
+  // If duration wasn't in meta.json, probe the video file for it. Probes run
+  // a few at a time (and are cached for the session) so a big library does not
+  // open hundreds of <video> elements at once.
   if (!timecode) {
     const videoFile = v.videoFile || `${folder}.mp4`
     const videoSrc = `${VIDEO_BASE}/${encodeURIComponent(folder)}/${encodeURIComponent(videoFile)}`
-    const probe = document.createElement('video')
-    probe.preload = 'metadata'
-    probe.muted = true
-    probe.style.display = 'none'
-    probe.addEventListener('loadedmetadata', () => {
-      if (probe.duration && isFinite(probe.duration)) {
-        const tc = secsToTimecode(probe.duration)
-        const metaSpan = card.querySelector('.card-duration-meta')
-        if (metaSpan) metaSpan.textContent = tc
-      }
-      probe.src = ''
-      probe.remove()
-    }, { once: true })
-    probe.addEventListener('error', () => {
-      probe.src = ''
-      probe.remove()
-    }, { once: true })
-    probe.src = videoSrc
+    const setDur = (secs) => {
+      const metaSpan = card.querySelector('.card-duration-meta')
+      if (metaSpan) metaSpan.textContent = secsToTimecode(secs)
+    }
+    const cacheKey = `bx_dur_${folder}_${videoFile}`
+    const cached = parseFloat(sessionStorage.getItem(cacheKey))
+    if (Number.isFinite(cached) && cached > 0) {
+      setDur(cached)
+    } else {
+      enqueueProbe((done) => {
+        if (!card.isConnected) return done() // card was re-rendered meanwhile
+        const probe = document.createElement('video')
+        probe.preload = 'metadata'
+        probe.muted = true
+        probe.style.display = 'none'
+        let finished = false
+        const finish = () => {
+          if (finished) return
+          finished = true
+          clearTimeout(timer)
+          probe.removeAttribute('src')
+          probe.load()
+          probe.remove()
+          done()
+        }
+        const timer = setTimeout(finish, 15000)
+        probe.addEventListener('loadedmetadata', () => {
+          if (probe.duration && isFinite(probe.duration)) {
+            setDur(probe.duration)
+            sessionStorage.setItem(cacheKey, String(probe.duration))
+          }
+          finish()
+        }, { once: true })
+        probe.addEventListener('error', finish, { once: true })
+        probe.src = videoSrc
+      })
+    }
   }
 
   return card

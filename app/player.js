@@ -15,7 +15,15 @@
 // ── Service Worker ────────────────────────────────────────────────────────────
 
 if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
-  navigator.serviceWorker.register('sw.js').catch(() => {})
+  // Versioned URL: a new server start => new worker => old caches dropped.
+  const cfgP = window._bxConfigP || Promise.resolve(null)
+  cfgP
+    .then((cfg) =>
+      navigator.serviceWorker.register(
+        'sw.js?v=' + ((cfg && cfg.swVersion) || 0),
+      ),
+    )
+    .catch(() => {})
 }
 
 // ── Bootstrap ─────────────────────────────────────────────────────────────────
@@ -263,6 +271,11 @@ function setupPlayer(meta, id, path, markers, totalFrames, bxSources) {
   const curDepthEl = document.getElementById('curDepth')
   const curFrameEl = document.getElementById('curFrame')
   const markerListEl = document.getElementById('markerList')
+  // Declared up here (not next to its listener below) so onVideoMetadataLoaded
+  // can safely read it even when the video's duration is already known.
+  const bxSelect = document.getElementById('bxSelect')
+  // Path time = video time - offset, so marker clicks must add the offset back.
+  const markerOffsetSecs = typeof meta.offset === 'number' ? meta.offset / 1000 : 0
 
   const userSettings = typeof getSettings === 'function' ? getSettings() : {}
   let lastHighlightedMarker = -1
@@ -421,7 +434,10 @@ function setupPlayer(meta, id, path, markers, totalFrames, bxSources) {
   function wireMarkerClicks() {
     markerListEl.querySelectorAll('.marker-list-item').forEach((item) => {
       item.addEventListener('click', () => {
-        video.currentTime = parseInt(item.dataset.frame) / FPS
+        video.currentTime = Math.max(
+          0,
+          parseInt(item.dataset.frame) / FPS + markerOffsetSecs,
+        )
       })
     })
   }
@@ -451,7 +467,6 @@ function setupPlayer(meta, id, path, markers, totalFrames, bxSources) {
   }
 
   // ── BX file dropdown ────────────────────────────────────────────────────────
-  const bxSelect = document.getElementById('bxSelect')
   if (bxSelect) {
     bxSelect.addEventListener('change', () => {
       const src = bxSources[parseInt(bxSelect.value)]

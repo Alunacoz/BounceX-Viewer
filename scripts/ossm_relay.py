@@ -6,20 +6,33 @@ OSSM Sauce firmware is a WebSocket CLIENT: it dials into a server (normally the
 OSSM Sauce Godot app). Browsers cannot be WebSocket servers, so this relay
 plays the Godot app's role:
 
-  OSSM (ESP32)  --ws://<pc-ip>:<ossmPort>/          -->  relay  (role: device)
-  Browser page  --ws://<pc-ip>:<ossmPort>/browser   -->  relay  (role: browser)
+  OSSM (ESP32)  --ws://<pc-ip>:<ossmPort>/                 -->  relay  (device)
+  Browser page  --ws://<pc-ip>:<ossmPort>/browser          -->  relay  (browser)
+  Idle page     --ws://<pc-ip>:<ossmPort>/browser?idle=1   -->  relay  (browser,
+                  non-player pages that only park the rail at min)
 
 Binary frames from browsers are forwarded to every device, and binary frames
-from devices to every browser. Text frames from the relay to browsers carry
-JSON status: {"type":"status","device":true|false}.
+from devices to browsers. Text frames from the relay to browsers carry JSON:
+  {"type":"status","device":true|false}   device (dis)connected
+  {"type":"preempted"}                    another tab took over the device
 
-Pure standard library (minimal RFC 6455 server). Close the OSSM Sauce app
-before starting: both default to port 8008.
+Behaviour that keeps several tabs / pages from fighting over one device:
+  * Single controller: the last player tab to send a command owns the device;
+    the previous owner is told it was "preempted". Idle pages never steal
+    control from a tab that sent a command in the last LEASE seconds.
+  * HOMING is serialised: while the device is homing the firmware ignores every
+    command, so the relay holds back later browser commands until the homing
+    RESPONSE arrives, and sends that response only to the tab that asked for it.
+
+Each client has its own writer thread + queue, so a slow client can never stall
+the others. Pure standard library (minimal RFC 6455 server). Close the OSSM
+Sauce app before starting: both default to port 8008.
 """
 
 import base64
 import hashlib
 import json
+import queue
 import socket
 import struct
 import threading
@@ -27,15 +40,31 @@ import time
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_FRAME = 1 << 20  # 1 MB — commands are tiny; refuse anything silly
+LEASE = 5.0  # seconds a controller keeps priority over idle pages
+HOMING_TIMEOUT = 30.0  # give up waiting for a HOMING response after this long
+CMD_HOMING = 0x08
 
 
 class Client:
-    def __init__(self, sock, addr, role):
+    def __init__(self, sock, addr, role, idle=False):
         self.sock = sock
         self.addr = addr
         self.role = role  # 'device' | 'browser'
-        self.lock = threading.Lock()
+        self.idle = idle  # browser that is on a non-player page
         self.alive = True
+        self.q = queue.Queue(maxsize=1000)
+        self.writer = threading.Thread(target=self._write_loop, daemon=True)
+
+    def _write_loop(self):
+        while True:
+            data = self.q.get()
+            if data is None or not self.alive:
+                break
+            try:
+                self.sock.sendall(data)
+            except OSError:
+                self.alive = False
+                break
 
     def send_frame(self, opcode, payload=b""):
         n = len(payload)
@@ -45,11 +74,11 @@ class Client:
             head = struct.pack("!BBH", 0x80 | opcode, 126, n)
         else:
             head = struct.pack("!BBQ", 0x80 | opcode, 127, n)
-        with self.lock:
-            try:
-                self.sock.sendall(head + payload)
-            except OSError:
-                self.alive = False
+        try:
+            self.q.put_nowait(head + payload)
+        except queue.Full:
+            # Peer stopped reading: drop it rather than back up the relay.
+            self.close()
 
     def send_binary(self, data):
         self.send_frame(0x2, data)
@@ -59,6 +88,10 @@ class Client:
 
     def close(self):
         self.alive = False
+        try:
+            self.q.put_nowait(None)
+        except queue.Full:
+            pass
         try:
             self.sock.close()
         except OSError:
@@ -73,6 +106,14 @@ class Relay:
         self.clients_lock = threading.Lock()
         self.server = None
 
+        # routing state (guarded by state_lock)
+        self.state_lock = threading.RLock()
+        self.controller = None
+        self.ctrl_time = 0.0
+        self.homing_owner = None
+        self.homing_deadline = 0.0
+        self.held = []  # [(client, payload)] browser commands waiting for homing
+
     # ── helpers ───────────────────────────────────────────────────────────
     def _of_role(self, role):
         with self.clients_lock:
@@ -82,6 +123,82 @@ class Relay:
         msg = json.dumps({"type": "status", "device": len(self._of_role("device")) > 0})
         for b in self._of_role("browser"):
             b.send_text(msg)
+
+    def _to_devices(self, payload):
+        for d in self._of_role("device"):
+            d.send_binary(payload)
+
+    # ── routing ───────────────────────────────────────────────────────────
+    def _expire_homing(self, now):
+        if self.homing_owner is not None and now >= self.homing_deadline:
+            self.homing_owner = None
+            held, self.held = self.held, []
+            for c, p in held:
+                if c.alive:
+                    self._forward_or_hold(c, p)
+
+    def _forward_or_hold(self, client, payload):
+        now = time.time()
+        self._expire_homing(now)
+        if self.homing_owner is not None:
+            # Firmware ignores everything while homing; replay afterwards.
+            self.held.append((client, payload))
+            return
+        self._to_devices(payload)
+        if payload[:1] == bytes([CMD_HOMING]):
+            self.homing_owner = client
+            self.homing_deadline = now + HOMING_TIMEOUT
+
+    def _from_browser(self, client, payload):
+        with self.state_lock:
+            now = time.time()
+            ctrl = self.controller
+            ctrl_active = (
+                ctrl is not None
+                and ctrl.alive
+                and ctrl is not client
+                and now - self.ctrl_time < LEASE
+            )
+            if client.idle:
+                if ctrl_active:
+                    return  # idle pages never steal the device
+            else:
+                if ctrl is not client:
+                    if ctrl is not None and ctrl.alive:
+                        ctrl.send_text(json.dumps({"type": "preempted"}))
+                    self.controller = client
+                    # the old controller's queued commands no longer apply
+                    self.held = [(c, p) for c, p in self.held if c is client]
+                self.ctrl_time = now
+            self._forward_or_hold(client, payload)
+
+    def _from_device(self, payload):
+        if payload[:2] == bytes([0x00, CMD_HOMING]):
+            with self.state_lock:
+                owner = self.homing_owner
+                self.homing_owner = None
+                if owner is None:
+                    targets = self._of_role("browser")  # device-initiated homing
+                else:
+                    targets = [owner] if owner.alive else []
+                for t in targets:
+                    t.send_binary(payload)
+                held, self.held = self.held, []
+                for c, p in held:
+                    if c.alive:
+                        self._forward_or_hold(c, p)
+            return
+        for b in self._of_role("browser"):
+            b.send_binary(payload)
+
+    def _client_gone(self, client):
+        with self.state_lock:
+            if self.controller is client:
+                self.controller = None
+            self.held = [(c, p) for c, p in self.held if c is not client]
+            if client.role == "device" and not self._of_role("device"):
+                self.homing_owner = None
+                self.held = []
 
     # ── lifecycle ─────────────────────────────────────────────────────────
     def start(self):
@@ -194,8 +311,11 @@ class Relay:
             sock.close()
             return
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        role = "browser" if path.split("?")[0].rstrip("/").endswith("/browser") else "device"
-        client = Client(sock, addr, role)
+        route, _, query = path.partition("?")
+        role = "browser" if route.rstrip("/").endswith("/browser") else "device"
+        idle = role == "browser" and "idle=1" in query
+        client = Client(sock, addr, role, idle)
+        client.writer.start()
         with self.clients_lock:
             self.clients.append(client)
         if role == "browser":
@@ -212,18 +332,21 @@ class Relay:
                     break
                 elif op == 0x9:
                     client.send_frame(0xA, payload)
-                elif op == 0x2:
-                    targets = self._of_role("browser" if role == "device" else "device")
-                    for t in targets:
-                        t.send_binary(payload)
+                elif op == 0x2 and payload:
+                    if role == "browser":
+                        self._from_browser(client, payload)
+                    else:
+                        self._from_device(payload)
                 # text and pong ignored
         except (OSError, ConnectionError):
             pass
         finally:
-            client.close()
             with self.clients_lock:
                 if client in self.clients:
                     self.clients.remove(client)
+            self._client_gone(client)
+            # give the writer a moment to flush a close frame, then drop the socket
+            threading.Timer(0.3, client.close).start()
             if role == "device":
                 self._broadcast_status()
 
