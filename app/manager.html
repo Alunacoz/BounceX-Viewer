@@ -2048,6 +2048,13 @@
           </span>
         </label>
         <label class="prune-opt">
+          <input type="checkbox" id="pruneVideoMissing" />
+          <span>
+            Video file not found
+            <small>Folder exists but holds no video at all (mp4, m4v, webm, mkv or mov). The folder is deleted too.</small>
+          </span>
+        </label>
+        <label class="prune-opt">
           <input type="checkbox" id="pruneBxMissing" />
           <span>
             Missing .bx file(s)
@@ -2056,8 +2063,8 @@
         </label>
         <div class="prune-result" id="pruneResult">Checking…</div>
         <div class="confirm-warning" id="pruneWarning" style="display: none">
-          Folders with missing .bx files will be permanently deleted. This
-          cannot be undone.
+          Folders with a missing video or missing .bx files will be permanently
+          deleted. This cannot be undone.
         </div>
         <div class="confirm-actions">
           <button class="confirm-cancel-btn" onclick="closePrune()">Cancel</button>
@@ -3124,6 +3131,7 @@
 
       function openPrune() {
         document.getElementById('pruneFolderMissing').checked = true
+        document.getElementById('pruneVideoMissing').checked = false
         document.getElementById('pruneBxMissing').checked = false
         document.getElementById('pruneOverlay').classList.add('active')
         refreshPrunePreview()
@@ -3136,6 +3144,7 @@
       function pruneOpts() {
         return {
           folderMissing: document.getElementById('pruneFolderMissing').checked,
+          videoMissing: document.getElementById('pruneVideoMissing').checked,
           bxMissing: document.getElementById('pruneBxMissing').checked,
         }
       }
@@ -3145,8 +3154,9 @@
         const opts = pruneOpts()
         const out = document.getElementById('pruneResult')
         const go = document.getElementById('pruneGoBtn')
-        document.getElementById('pruneWarning').style.display = opts.bxMissing ? '' : 'none'
-        if (!opts.folderMissing && !opts.bxMissing) {
+        document.getElementById('pruneWarning').style.display =
+          opts.bxMissing || opts.videoMissing ? '' : 'none'
+        if (!opts.folderMissing && !opts.videoMissing && !opts.bxMissing) {
           out.textContent = 'Select at least one option.'
           go.disabled = true
           return
@@ -3177,6 +3187,7 @@
       }
 
       document.getElementById('pruneFolderMissing').addEventListener('change', refreshPrunePreview)
+      document.getElementById('pruneVideoMissing').addEventListener('change', refreshPrunePreview)
       document.getElementById('pruneBxMissing').addEventListener('change', refreshPrunePreview)
       document.getElementById('pruneOverlay').addEventListener('click', (e) => {
         if (e.target === document.getElementById('pruneOverlay')) closePrune()

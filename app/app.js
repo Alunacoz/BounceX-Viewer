@@ -13,6 +13,8 @@ let allVideos = []
 let allPlaylists = []
 let searchQuery = ''
 let activeTab = 'videos'
+// videos/durations.json (kept up to date by the manager): {folder: {secs, ...}}
+let durationMap = {}
 // View mode: 'grid' | 'list' — persisted per-panel in sessionStorage
 let videoViewMode = sessionStorage.getItem('bx_view_videos') || 'grid'
 let playlistViewMode = sessionStorage.getItem('bx_view_playlists') || 'grid'
@@ -89,7 +91,9 @@ async function init() {
       ),
     )
     allVideos = metas
+    await loadDurations()
     buildFilterBar()
+    initSortControls()
     renderGrid()
     initViewToggles()
   } catch (e) {
@@ -122,6 +126,33 @@ async function loadPlaylists() {
     grid.innerHTML = `<div class="empty-state">No playlists found.</div>`
     count.textContent = '0 playlists'
   }
+}
+
+// ── Durations ──────────────────────────────────────────────────────────────
+async function loadDurations() {
+  try {
+    durationMap = await fetchJSON(`${VIDEO_BASE}/durations.json`)
+  } catch {
+    durationMap = {} // manager not running / not generated yet: fall back to probing
+  }
+}
+
+/**
+ * Best known length of a video in seconds, or null. Order:
+ *   meta.durationSecs → legacy meta.duration (frames @60fps) → durations.json
+ *   (manager reads it from the file header) → browser probe result.
+ */
+function videoDurationSecs(v) {
+  const folder = v._folder || v.videoId
+  if (v.durationSecs > 0) return v.durationSecs
+  if (v.duration > 0) return v.duration / 60
+  const c = durationMap[folder]
+  if (c && c.secs > 0) return c.secs
+  if (v._probedSecs > 0) return v._probedSecs
+  const cached = parseFloat(
+    sessionStorage.getItem(`bx_dur_${folder}_${v.videoFile || folder + '.mp4'}`),
+  )
+  return cached > 0 ? cached : null
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -418,6 +449,8 @@ function renderGrid() {
     return
   }
 
+  filtered = sortVideos(filtered)
+
   grid.innerHTML = ''
   // Re-apply view mode class after clearing innerHTML
   if (videoViewMode === 'list') grid.classList.add('list-view')
@@ -439,7 +472,10 @@ const _probeQueue = []
 let _probeActive = 0
 function enqueueProbe(task) {
   _probeQueue.push(task)
-  pumpProbes()
+  // Start asynchronously: renderGrid() builds a card BEFORE appending it, and a
+  // task that ran immediately would see card.isConnected === false and skip
+  // itself, leaving that card's duration as a dash forever.
+  Promise.resolve().then(pumpProbes)
 }
 function pumpProbes() {
   while (_probeActive < PROBE_MAX && _probeQueue.length) {
@@ -450,6 +486,144 @@ function pumpProbes() {
       pumpProbes()
     })
   }
+}
+
+// ── Sorting ────────────────────────────────────────────────────────────────
+const SORT_OPTIONS = [
+  ['default', 'Default order'],
+  ['title', 'Title'],
+  ['pathCreator', 'Path author'],
+  ['videoCreator', 'Video creator'],
+  ['duration', 'Duration'],
+  ['bpm', 'BPM'],
+  ['difficulty', 'Difficulty'],
+  ['random', 'Random'],
+]
+let sortKey = localStorage.getItem('bx_sort_key') || 'default'
+if (!SORT_OPTIONS.some(([k]) => k === sortKey)) sortKey = 'default'
+let sortDir = localStorage.getItem('bx_sort_dir') === 'desc' ? 'desc' : 'asc'
+// Random order: one random number per video, kept until the user reshuffles,
+// so searching / filtering does not re-roll the whole list.
+const randomRank = new Map()
+
+function reshuffle() {
+  randomRank.clear()
+  allVideos.forEach((v) => randomRank.set(v._folder, Math.random()))
+}
+
+function difficultyIndex(v) {
+  const tags = (v.tags || []).map((t) => t.toLowerCase())
+  const i = DIFFICULTIES.findIndex((d) => tags.includes(d.toLowerCase()))
+  return i === -1 ? null : i
+}
+
+function sortValue(v, key) {
+  switch (key) {
+    case 'title':
+      return String(v.title || v._folder || '')
+    case 'pathCreator':
+      return v.pathCreator || ''
+    case 'videoCreator':
+      return v.videoCreator || ''
+    case 'duration':
+      return videoDurationSecs(v)
+    case 'bpm': {
+      const b = parseFloat(v.bpm)
+      return b > 0 ? b : null
+    }
+    case 'difficulty':
+      return difficultyIndex(v)
+  }
+  return null
+}
+
+const _collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+
+function sortVideos(list) {
+  if (sortKey === 'random') {
+    return [...list].sort((a, b) => {
+      if (!randomRank.has(a._folder)) randomRank.set(a._folder, Math.random())
+      if (!randomRank.has(b._folder)) randomRank.set(b._folder, Math.random())
+      return randomRank.get(a._folder) - randomRank.get(b._folder)
+    })
+  }
+  if (sortKey === 'default') return sortDir === 'desc' ? [...list].reverse() : list
+  const dir = sortDir === 'desc' ? -1 : 1
+  const byTitle = (a, b) =>
+    _collator.compare(String(a.title || a._folder || ''), String(b.title || b._folder || ''))
+  return [...list].sort((a, b) => {
+    const A = sortValue(a, sortKey)
+    const B = sortValue(b, sortKey)
+    const aBlank = A == null || A === ''
+    const bBlank = B == null || B === ''
+    if (aBlank && bBlank) return byTitle(a, b)
+    if (aBlank) return 1 // videos without a value always go last,
+    if (bBlank) return -1 // whichever direction is selected
+    const c = typeof A === 'string' ? _collator.compare(A, B) : A - B
+    return c !== 0 ? c * dir : byTitle(a, b)
+  })
+}
+
+const ARROW_ICON =
+  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="13" x2="8" y2="3"/><polyline points="4,7 8,3 12,7"/></svg>'
+const SHUFFLE_ICON =
+  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>'
+
+function updateSortControls() {
+  const sel = document.getElementById('sortSelect')
+  const btn = document.getElementById('sortDirBtn')
+  if (!sel || !btn) return
+  sel.value = sortKey
+  if (sortKey === 'random') {
+    btn.innerHTML = SHUFFLE_ICON
+    btn.title = 'Shuffle again'
+    btn.setAttribute('aria-label', 'Shuffle again')
+    btn.classList.remove('desc')
+  } else {
+    btn.innerHTML = ARROW_ICON
+    const desc = sortDir === 'desc'
+    btn.title = desc ? 'Descending — click for ascending' : 'Ascending — click for descending'
+    btn.setAttribute('aria-label', btn.title)
+    btn.classList.toggle('desc', desc)
+  }
+}
+
+let _sortControlsReady = false
+function initSortControls() {
+  const sel = document.getElementById('sortSelect')
+  const btn = document.getElementById('sortDirBtn')
+  if (!sel || !btn) return
+  if (!_sortControlsReady) {
+    _sortControlsReady = true
+    sel.innerHTML = SORT_OPTIONS.map(([k, label]) => `<option value="${k}">${label}</option>`).join('')
+    sel.addEventListener('change', () => {
+      sortKey = sel.value
+      localStorage.setItem('bx_sort_key', sortKey)
+      if (sortKey === 'random') reshuffle()
+      updateSortControls()
+      renderGrid()
+    })
+    btn.addEventListener('click', () => {
+      if (sortKey === 'random') {
+        reshuffle()
+      } else {
+        sortDir = sortDir === 'desc' ? 'asc' : 'desc'
+        localStorage.setItem('bx_sort_dir', sortDir)
+      }
+      updateSortControls()
+      renderGrid()
+    })
+  }
+  updateSortControls()
+}
+
+// When sorting by duration, re-sort once probe results arrive (debounced) so
+// videos whose length was unknown at first slot into place.
+let _resortTimer = null
+function scheduleDurationResort() {
+  if (sortKey !== 'duration') return
+  clearTimeout(_resortTimer)
+  _resortTimer = setTimeout(renderGrid, 700)
 }
 
 function secsToTimecode(secs) {
@@ -475,12 +649,8 @@ function buildCard(v) {
   const thumbSrc = v.thumbnail
     ? `${VIDEO_BASE}/${encodeURIComponent(folder)}/${encodeURIComponent(v.thumbnail)}`
     : null
-  // Prefer durationSecs (stored at create time) → legacy duration in frames → probe
-  const timecode = v.durationSecs != null
-    ? secsToTimecode(v.durationSecs)
-    : v.duration
-      ? framesToTimecode(v.duration)
-      : null
+  const knownSecs = videoDurationSecs(v)
+  const timecode = knownSecs ? secsToTimecode(knownSecs) : null
   const highlights = (v.highlightedTags || []).slice(0, 3)
 
   const card = document.createElement('a')
@@ -562,8 +732,10 @@ function buildCard(v) {
         const timer = setTimeout(finish, 15000)
         probe.addEventListener('loadedmetadata', () => {
           if (probe.duration && isFinite(probe.duration)) {
+            v._probedSecs = probe.duration
             setDur(probe.duration)
             sessionStorage.setItem(cacheKey, String(probe.duration))
+            scheduleDurationResort()
           }
           finish()
         }, { once: true })
@@ -594,8 +766,25 @@ function renderPlaylists() {
   })
 }
 
+/** Total playlist length: stored total if present, else summed from known video lengths. */
+function playlistRuntime(p) {
+  if (p.totalDurationSecs > 0) return { secs: p.totalDurationSecs, partial: false }
+  const byId = new Map(allVideos.map((v) => [v._folder, v]))
+  let total = 0
+  let unknown = 0
+  for (const e of p.videos || []) {
+    const id = typeof e === 'string' ? e : e.id || e.videoId
+    const v = byId.get(id)
+    const secs = v ? videoDurationSecs(v) : durationMap[id] && durationMap[id].secs
+    if (secs > 0) total += secs
+    else unknown++
+  }
+  return total > 0 ? { secs: total, partial: unknown > 0 } : null
+}
+
 function buildPlaylistCard(p) {
   const videoCount = (p.videos || []).length
+  const runtime = playlistRuntime(p)
 
   // Try to get thumbnail from first video
   const firstVideoId =
@@ -654,11 +843,10 @@ function buildPlaylistCard(p) {
           <span>Videos</span>
           <span>${videoCount}</span>
         </div>
-        ${p.totalDurationSecs != null ? `
         <div class="card-meta-item">
           <span>Runtime</span>
-          <span>${secsToRuntime(p.totalDurationSecs)}</span>
-        </div>` : ''}
+          <span>${runtime ? secsToRuntime(runtime.secs) + (runtime.partial ? '+' : '') : '\u2014'}</span>
+        </div>
       </div>
     </div>
   `,
@@ -728,6 +916,7 @@ init()
           ),
         )
         allVideos = metas
+        await loadDurations()
         buildFilterBar()
         renderGrid()
         await loadPlaylists()

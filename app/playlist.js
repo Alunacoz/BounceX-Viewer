@@ -26,6 +26,16 @@ function findPeaks(sortedMarkers) {
   return peaks
 }
 
+let plDurMap = {}
+
+/** Length in seconds of a track, or null if not known yet. */
+function trackDurationSecs(m) {
+  if (m.durationSecs > 0) return m.durationSecs
+  if (m.duration > 0) return m.duration / 60
+  const c = plDurMap[m._folder]
+  return c && c.secs > 0 ? c.secs : null
+}
+
 const playlistParams = new URLSearchParams(window.location.search)
 const playlistId = playlistParams.get('p')
 
@@ -85,6 +95,14 @@ async function loadPlaylist(id) {
       }),
     )
 
+    // videos/durations.json (written by the manager) fills in lengths that
+    // meta.json does not carry, so the track list never shows a dash.
+    try {
+      plDurMap = await fetchJSON(`${VIDEO_BASE}/durations.json`)
+    } catch {
+      plDurMap = {}
+    }
+
     document.title = `${playlist.title || id} — BounceX Viewer`
 
     layout.innerHTML = buildPlaylistHTML(playlist, metas)
@@ -121,13 +139,8 @@ function buildPlaylistHTML(playlist, metas) {
       const thumbSrc = m.thumbnail
         ? `${VIDEO_BASE}/${encodeURIComponent(folder)}/${encodeURIComponent(m.thumbnail)}`
         : null
-      const timecode = m._missing
-        ? '—'
-        : m.durationSecs != null
-          ? framesToTimecode(Math.round(m.durationSecs * 60))
-          : m.duration
-            ? framesToTimecode(m.duration)
-            : '—'
+      const secs = m._missing ? null : trackDurationSecs(m)
+      const timecode = secs ? framesToTimecode(Math.round(secs * 60)) : '—'
       return `
       <div class="playlist-track-item${m._missing ? ' track-missing' : ''}" id="ptrack-${i}" data-index="${i}"${m._missing ? ' style="opacity:0.45"' : ''}>
         <div class="ptrack-num">${i + 1}</div>
@@ -264,15 +277,48 @@ function setupPlaylistPlayer(playlist, metas) {
   }
 
   // ── Create shared engine ────────────────────────────────────────────────────
+  // Loop the current track (mobile has no right-click "loop")
+  let loopOn = false
+  try {
+    loopOn = sessionStorage.getItem('bx_loop') === '1'
+  } catch {}
+
   const engine = createPlayerEngine({
     video,
     canvas,
     bxWrap,
     userSettings,
     onEnded() {
+      if (loopOn) {
+        video.currentTime = 0
+        video.play().catch(() => {})
+        return
+      }
       goTrack(1) // auto-advance
     },
   })
+
+  const loopAnchor = document.getElementById('bxSelectWrap')
+  if (loopAnchor) {
+    const loopBtn = document.createElement('button')
+    loopBtn.className = 'overlay-toggle-btn'
+    loopBtn.id = 'loopBtn'
+    loopBtn.type = 'button'
+    loopBtn.title = 'Repeat this video when it ends'
+    const paintLoop = () => {
+      loopBtn.textContent = `loop: ${loopOn ? 'on' : 'off'}`
+      loopBtn.classList.toggle('active', loopOn)
+    }
+    loopBtn.addEventListener('click', () => {
+      loopOn = !loopOn
+      try {
+        sessionStorage.setItem('bx_loop', loopOn ? '1' : '0')
+      } catch {}
+      paintLoop()
+    })
+    loopAnchor.parentNode.insertBefore(loopBtn, loopAnchor)
+    paintLoop()
+  }
 
   video.addEventListener('error', () => {
     if (video.getAttribute('src')) showWarn('This video file could not be loaded.')
@@ -401,6 +447,9 @@ function setupPlaylistPlayer(playlist, metas) {
         if (token !== loadToken) return
         if (!Number.isFinite(video.duration) || video.duration <= 0) return
         track.frames = Math.round(video.duration * FPS)
+        // Fill in the sidebar length now that we know the real one
+        const durEl = document.querySelector(`#ptrack-${index} .ptrack-duration`)
+        if (durEl) durEl.textContent = framesToTimecode(track.frames)
         if (track.markerData) applyBxToEngine(track)
         else engine.loadBxData(blankPath(track.frames), track.frames, [], [])
       },

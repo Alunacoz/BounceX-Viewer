@@ -851,7 +851,7 @@
 
       const origSetOffset = engine.setOffset
       engine.setOffset = function (secs) {
-        offset = typeof secs === 'number' && secs > 0 ? secs : 0
+        offset = Number.isFinite(secs) ? secs : 0
         return origSetOffset.apply(this, arguments)
       }
       const origLoad = engine.loadBxData

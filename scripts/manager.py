@@ -10,8 +10,10 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import tempfile
+import threading
 import zipfile
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
@@ -40,6 +42,9 @@ _version = 0
 def bump_version():
     global _version
     _version += 1
+    # Every library write: refresh the duration cache shortly afterwards
+    # (debounced, off the request thread).
+    _refresh_durations_soon()
 
 
 # ── JSON helpers ───────────────────────────────────────────────────────────────
@@ -479,6 +484,9 @@ def api_prune_videos(handler):
     """
     Remove videos with major problems from the manifest.
       folderMissing (default true): manifest entry whose folder is gone
+      videoMissing  (default false): folder exists but contains no video at
+                                     all (mp4/m4v/webm/mkv/mov) -> folder is
+                                     DELETED too
       bxMissing     (default false): folder exists but its .bx file(s) are
                                      missing / unset -> folder is DELETED too
     dryRun=true only reports what would be removed.
@@ -488,6 +496,7 @@ def api_prune_videos(handler):
         return err
     body = body if isinstance(body, dict) else {}
     folder_missing = bool(body.get("folderMissing", True))
+    video_missing = bool(body.get("videoMissing", False))
     bx_missing = bool(body.get("bxMissing", False))
     dry = bool(body.get("dryRun", False))
 
@@ -503,6 +512,12 @@ def api_prune_videos(handler):
             continue
         if folder_missing and "video folder missing" in errors:
             targets.append({"id": fid, "reason": "video folder missing"})
+        elif (
+            video_missing
+            and "video folder missing" not in errors
+            and _video_file_missing(VIDEO_BASE / fid, v)
+        ):
+            targets.append({"id": fid, "reason": "video file not found"})
         elif bx_missing and _is_bx_problem(errors):
             targets.append({"id": fid, "reason": "missing .bx file(s)"})
 
@@ -962,6 +977,304 @@ def api_update_video(handler, folder_id: str):
         _cleanup_temps(temp_paths)
 
 
+# ── Video durations (cache + container parsers) ───────────────────────────────
+#
+# The browse page / playlist cards need every video's length WITHOUT loading the
+# video. Many videos have no durationSecs in meta.json (imported packages, folders
+# without meta.json, ...), so the manager keeps videos/durations.json up to date:
+#   { "<folder id>": {"file": "...", "size": N, "mtime": N, "secs": 123.4} }
+# Durations come from meta.json when present, otherwise they are read straight out
+# of the file header (MP4/MOV `mvhd`, WebM/MKV Segment Info) or via ffprobe.
+
+VIDEO_EXTS = (".mp4", ".m4v", ".webm", ".mkv", ".mov")
+DURATIONS_PATH = VIDEO_BASE / "durations.json"
+_dur_lock = threading.Lock()
+_dur_timer = None
+
+
+def _box_header(f, pos, end):
+    """Return (type, header_size, box_size) of the MP4 box at pos, or None."""
+    f.seek(pos)
+    hdr = f.read(8)
+    if len(hdr) < 8:
+        return None
+    size, typ = struct.unpack(">I4s", hdr)
+    hsz = 8
+    if size == 1:
+        ext = f.read(8)
+        if len(ext) < 8:
+            return None
+        size = struct.unpack(">Q", ext)[0]
+        hsz = 16
+    elif size == 0:
+        size = end - pos
+    if size < hsz:
+        return None
+    return typ, hsz, size
+
+
+def _mp4_duration(path):
+    """Duration in seconds from the moov/mvhd box (works for any file size)."""
+    total = os.path.getsize(path)
+    with open(path, "rb") as f:
+        pos = 0
+        while pos + 8 <= total:
+            box = _box_header(f, pos, total)
+            if not box:
+                return None
+            typ, hsz, size = box
+            if typ == b"moov":
+                inner, end = pos + hsz, pos + size
+                while inner + 8 <= end:
+                    child = _box_header(f, inner, end)
+                    if not child:
+                        return None
+                    ctyp, chsz, csize = child
+                    if ctyp == b"mvhd":
+                        f.seek(inner + chsz)
+                        version = f.read(1)[0]
+                        f.read(3)
+                        if version == 1:
+                            f.read(16)
+                            timescale, dur = struct.unpack(">IQ", f.read(12))
+                        else:
+                            f.read(8)
+                            timescale, dur = struct.unpack(">II", f.read(8))
+                        return dur / timescale if timescale and dur else None
+                    inner += csize
+                return None
+            pos += size
+    return None
+
+
+def _read_vint(f, keep_marker):
+    b = f.read(1)
+    if not b:
+        return None, 0
+    first = b[0]
+    length, mask = 1, 0x80
+    while length <= 8 and not (first & mask):
+        mask >>= 1
+        length += 1
+    if length > 8:
+        return None, 0
+    val = first if keep_marker else first & (mask - 1)
+    rest = f.read(length - 1)
+    if len(rest) < length - 1:
+        return None, 0
+    for byte in rest:
+        val = (val << 8) | byte
+    return val, length
+
+
+def _mkv_duration(path):
+    """Duration in seconds from a WebM/Matroska Segment Info element."""
+    total = os.path.getsize(path)
+    with open(path, "rb") as f:
+        eid, _ = _read_vint(f, True)
+        if eid != 0x1A45DFA3:  # EBML header
+            return None
+        size, _ = _read_vint(f, False)
+        if size is None:
+            return None
+        f.seek(size, 1)
+        eid, _ = _read_vint(f, True)
+        if eid != 0x18538067:  # Segment
+            return None
+        ssize, slen = _read_vint(f, False)
+        if ssize is None:
+            return None
+        seg_start = f.tell()
+        seg_end = total if ssize == (1 << (7 * slen)) - 1 else min(total, seg_start + ssize)
+        pos = seg_start
+        while pos < seg_end:
+            f.seek(pos)
+            eid, _ = _read_vint(f, True)
+            esz, elen = _read_vint(f, False)
+            if eid is None or esz is None:
+                return None
+            data = f.tell()
+            if eid == 0x1549A966:  # Info
+                timescale, duration = 1000000, None
+                p, end = data, data + esz
+                while p < end:
+                    f.seek(p)
+                    cid, _ = _read_vint(f, True)
+                    csz, _ = _read_vint(f, False)
+                    if cid is None or csz is None:
+                        return None
+                    d = f.tell()
+                    if cid == 0x2AD7B1:
+                        timescale = int.from_bytes(f.read(csz), "big")
+                    elif cid == 0x4489 and csz in (4, 8):
+                        duration = struct.unpack(">f" if csz == 4 else ">d", f.read(csz))[0]
+                    p = d + csz
+                return duration * timescale / 1e9 if duration else None
+            if eid == 0x1F43B675:  # Cluster reached without Info
+                return None
+            if esz == (1 << (7 * elen)) - 1:  # unknown size
+                return None
+            pos = data + esz
+    return None
+
+
+def _ffprobe_duration(path):
+    if shutil.which("ffprobe") is None:
+        return None
+    import subprocess
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", str(path)],
+            capture_output=True, text=True, timeout=15,
+        )
+        d = float(json.loads(r.stdout).get("format", {}).get("duration", 0))
+        return d if d > 0 else None
+    except Exception:
+        return None
+
+
+def _probe_duration(path):
+    """Best-effort duration of a video file in seconds (None if unknown)."""
+    ext = Path(path).suffix.lower()
+    secs = None
+    try:
+        if ext in (".mp4", ".m4v", ".mov"):
+            secs = _mp4_duration(path)
+        elif ext in (".webm", ".mkv"):
+            secs = _mkv_duration(path)
+    except Exception:
+        secs = None
+    if not secs:
+        secs = _ffprobe_duration(path)
+    return round(secs, 3) if secs and secs > 0 else None
+
+
+def _find_video_file(folder: Path, meta: dict, folder_id: str):
+    """The file the player would use, else any video in the folder, else None."""
+    declared = (meta or {}).get("videoFile")
+    if declared and (folder / declared).is_file():
+        return folder / declared
+    for ext in VIDEO_EXTS:
+        if (folder / (folder_id + ext)).is_file():
+            return folder / (folder_id + ext)
+    try:
+        for f in sorted(folder.iterdir()):
+            if f.is_file() and f.suffix.lower() in VIDEO_EXTS:
+                return f
+    except OSError:
+        pass
+    return None
+
+
+def _video_file_missing(folder: Path, meta: dict) -> bool:
+    """True if the folder holds no usable video file in any accepted format."""
+    declared = (meta or {}).get("videoFile")
+    if declared and (folder / declared).is_file():
+        return False
+    try:
+        return not any(
+            f.is_file() and f.suffix.lower() in VIDEO_EXTS for f in folder.iterdir()
+        )
+    except OSError:
+        return True
+
+
+def refresh_durations():
+    """Rebuild videos/durations.json (reuses entries whose file did not change)."""
+    with _dur_lock:
+        try:
+            cache = read_json(DURATIONS_PATH) if DURATIONS_PATH.exists() else {}
+        except Exception:
+            cache = {}
+        manifest_path = VIDEO_BASE / "manifest.json"
+        try:
+            manifest = read_json(manifest_path) if manifest_path.exists() else []
+        except Exception:
+            manifest = []
+        fresh = {}
+        for fid in manifest:
+            if not isinstance(fid, str):
+                continue
+            folder = VIDEO_BASE / fid
+            try:
+                meta = read_json(folder / "meta.json")
+            except Exception:
+                meta = {}
+            vf = _find_video_file(folder, meta, fid)
+            if not vf:
+                continue
+            try:
+                st = vf.stat()
+            except OSError:
+                continue
+            sig = {"file": vf.name, "size": st.st_size, "mtime": int(st.st_mtime)}
+            old = cache.get(fid)
+            if old and all(old.get(k) == v for k, v in sig.items()) and old.get("secs"):
+                fresh[fid] = old
+                continue
+            secs = None
+            if meta.get("durationSecs"):
+                secs = float(meta["durationSecs"])
+            elif meta.get("duration"):
+                secs = float(meta["duration"]) / 60.0
+            if not secs:
+                secs = _probe_duration(vf)
+            if secs:
+                fresh[fid] = {**sig, "secs": round(secs, 3)}
+        if fresh != cache:
+            VIDEO_BASE.mkdir(parents=True, exist_ok=True)
+            tmp = DURATIONS_PATH.with_suffix(".json.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(fresh, f, ensure_ascii=False)
+            os.replace(tmp, DURATIONS_PATH)
+            # Tell open pages (they poll the version) to re-read the durations,
+            # without going through bump_version(), which would re-trigger us.
+            global _version
+            _version += 1
+        return fresh
+
+
+def _refresh_durations_soon(delay=0.6):
+    """Debounced background refresh, triggered by every library write."""
+    global _dur_timer
+    if _dur_timer is not None:
+        _dur_timer.cancel()
+    _dur_timer = threading.Timer(delay, lambda: _safe(refresh_durations))
+    _dur_timer.daemon = True
+    _dur_timer.start()
+
+
+def _safe(fn):
+    try:
+        fn()
+    except Exception as e:  # never let a background job kill the manager
+        print(f"[manager] background task failed: {e}", flush=True)
+
+
+def _backfill_playlist_totals():
+    """Fix playlists whose stored total runtime is missing or 0."""
+    manifest_path = PLAYLIST_BASE / "manifest.json"
+    if not manifest_path.exists():
+        return
+    for pl_id in read_json(manifest_path):
+        meta_path = PLAYLIST_BASE / pl_id / "meta.json"
+        try:
+            meta = read_json(meta_path)
+        except Exception:
+            continue
+        if meta.get("totalDurationSecs"):
+            continue
+        total = round(_tally_playlist_duration(meta.get("videos", [])), 3)
+        if total > 0:
+            meta["totalDurationSecs"] = total
+            write_json(meta_path, meta)
+
+
+def _startup_backfill():
+    _safe(refresh_durations)
+    _safe(_backfill_playlist_totals)
+
+
 # ── Playlist duration tally ────────────────────────────────────────────────────
 
 def _tally_playlist_duration(videos: list):
@@ -998,6 +1311,12 @@ def _tally_playlist_duration(videos: list):
                 video_dur = float(vmeta['duration']) / 60.0  # frames → secs @ 60fps
         except Exception:
             vmeta = {}
+
+        # ── 1b. Read the duration straight from the video file header ───────
+        if video_dur is None:
+            vf = _find_video_file(folder, vmeta if vmeta else {}, folder_id)
+            if vf:
+                video_dur = _probe_duration(vf)
 
         # ── 2. Probe the video file if still unknown ────────────────────────
         if video_dur is None and has_ffprobe:
@@ -1589,6 +1908,7 @@ class _ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
 if __name__ == "__main__":
 
     ossm_relay.start(OSSM_PORT)
+    threading.Thread(target=_startup_backfill, daemon=True).start()
     server = _ThreadingHTTPServer(("0.0.0.0", PORT), ManagerHandler)
     try:
         server.serve_forever()

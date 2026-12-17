@@ -2413,3 +2413,142 @@ body.theater-mode .bouncex-wrap.overlay-mode {
   color: var(--accent);
   border-color: var(--accent);
 }
+
+/* ── Sort controls (browse page) ── */
+.sort-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-left: auto;
+}
+
+.sort-controls + .view-toggle {
+  margin-left: 0;
+}
+
+.sort-label {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--text3);
+}
+
+.sort-select {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text2);
+  padding: 0.35rem 0.6rem;
+  cursor: pointer;
+  outline: none;
+}
+
+.sort-select:hover,
+.sort-select:focus {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.sort-dir-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text2);
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    border-color 0.15s;
+}
+
+.sort-dir-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.sort-dir-btn svg {
+  transition: transform 0.2s;
+}
+
+.sort-dir-btn.desc svg {
+  transform: rotate(180deg);
+}
+
+@media (max-width: 600px) {
+  .section-header {
+    flex-wrap: wrap;
+  }
+  .sort-controls {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+/* ── Autoplay "up next" card (single-video player) ── */
+.autoplay-card {
+  position: absolute;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 6;
+  max-width: min(320px, 80%);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  background: rgba(10, 11, 15, 0.92);
+  border: 1px solid var(--border2);
+  border-radius: var(--radius-lg);
+  padding: 0.75rem 0.9rem;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.55);
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: var(--text2);
+}
+
+.autoplay-card[hidden] {
+  display: none;
+}
+
+.autoplay-card .autoplay-title {
+  font-family: var(--sans);
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.autoplay-card .autoplay-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+
+.autoplay-card button {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text2);
+  cursor: pointer;
+  padding: 0.3rem 0.65rem;
+}
+
+.autoplay-card button:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+/* Videos already seen this session, shown dimmed in "More Videos" */
+.more-video-card.watched {
+  opacity: 0.5;
+}

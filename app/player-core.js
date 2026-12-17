@@ -1393,7 +1393,7 @@ function createPlayerEngine(opts) {
     resizeCanvas,
     /** Update the path start offset in seconds (0 = no offset). */
     setOffset(secs) {
-      offsetSecs = typeof secs === 'number' && secs > 0 ? secs : 0
+      offsetSecs = Number.isFinite(secs) ? secs : 0
     },
   }
 }

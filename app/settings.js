@@ -23,6 +23,8 @@ const DEFAULTS = {
   effectsTextEnabled: true,
   effectsSpeedEnabled: true,
   dhMode: false,
+  autoplay: false, // single-video player: play the next suggested video when one ends
+  autoplayDelaySecs: 5, // wait before autoplaying the next video (0 = instantly)
 }
 
 function getSettings() {

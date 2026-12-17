@@ -268,6 +268,31 @@
             </label>
           </section>
 
+          <section
+            class="settings-section"
+            data-reset-keys="autoplay autoplayDelaySecs"
+          >
+            <h2 class="settings-section-title">Autoplay</h2>
+            <p class="settings-hint">
+              When a video ends in the single-video player, automatically play
+              the top video of its "More Videos" list. Videos you have already
+              watched this session are skipped. You can also toggle this from
+              the player controls.
+            </p>
+            <div class="settings-checkboxes">
+              <label class="settings-check">
+                <input type="checkbox" id="autoplay" name="autoplay" />
+                <span>Autoplay next video</span>
+              </label>
+            </div>
+            <label class="settings-row">
+              <span class="settings-label">
+                Wait before playing the next video (seconds, 0 = instantly)
+              </span>
+              <input type="number" id="autoplayDelaySecs" class="settings-number" step="any" data-nudge="1" data-min="0" data-max="60" />
+            </label>
+          </section>
+
           <section class="settings-section" data-reset-keys="dhMode">
             <h2 class="settings-section-title">DH Mode</h2>
             <p
@@ -432,6 +457,10 @@
         document.getElementById('effectsSpeedEnabled').checked =
           s.effectsSpeedEnabled !== false
         document.getElementById('dhMode').checked = s.dhMode === true
+        document.getElementById('autoplay').checked = s.autoplay === true
+        document.getElementById('autoplayDelaySecs').value = String(
+          s.autoplayDelaySecs,
+        )
         loadOssm()
       }
 
@@ -507,6 +536,11 @@
           effectsSpeedEnabled: document.getElementById('effectsSpeedEnabled')
             .checked,
           dhMode: document.getElementById('dhMode').checked,
+          autoplay: document.getElementById('autoplay').checked,
+          autoplayDelaySecs: (() => {
+            const v = parseFloat(document.getElementById('autoplayDelaySecs').value)
+            return Number.isNaN(v) ? 5 : Math.min(60, Math.max(0, Math.round(v)))
+          })(),
         })
         defaultZoomValue.textContent =
           document.getElementById('defaultZoom').value
