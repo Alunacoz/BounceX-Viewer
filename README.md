@@ -12,6 +12,7 @@ This program was written with generative AI, with human intervention as well. I 
 ## Features
 
 - 🎯 Path Synchronization: Automatically syncs BounceX paths to their corresponding videos! Works when scrubbing as well!
+- 🔌 OSSM Support: The new easiest way to use an OSSM with BounceX!
 - 🔒 Private & Self-Hosted: Completely private! Host any video you like on your own personal network!
 - 🎭 Theater Mode: Unobstructed viewing experience for maximum immersion!
 - 📺 Classic Overlays: Generated on the fly, with the ability to disable the background dim!
@@ -60,9 +61,7 @@ Alternatively, in your browser settings delete your cache/cookies.
 
 
 ## Future Updates
-
-There's a lot to be done! The top of the list are features that I'm closer to finishing, and the bottom means it's low priority/very difficult.
-- OSSM/Other Machine support (I don't have any, so it's kinda hard to work on... I'm looking into [Buttplug.io](https://buttplug.io/) specifically though)
+- For now, mainly bug fixes and minor changes. Let me know if you have any other ideas!
 
 ## Credits
 
