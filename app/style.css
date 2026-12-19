@@ -2492,55 +2492,83 @@ body.theater-mode .bouncex-wrap.overlay-mode {
   }
 }
 
-/* ── Autoplay "up next" card (single-video player) ── */
+/* ── Autoplay "up next" card: centred over the video ── */
 .autoplay-card {
   position: absolute;
-  right: 1rem;
-  bottom: 1rem;
-  z-index: 6;
-  max-width: min(320px, 80%);
+  inset: 0;
+  z-index: 7;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
-  background: rgba(10, 11, 15, 0.92);
-  border: 1px solid var(--border2);
-  border-radius: var(--radius-lg);
-  padding: 0.75rem 0.9rem;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.55);
-  font-family: var(--mono);
-  font-size: 0.74rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  padding: 0.75rem 1rem;
+  overflow: auto;
+  text-align: center;
+  background: rgba(10, 11, 15, 0.86);
+  backdrop-filter: blur(4px);
   color: var(--text2);
+  font-family: var(--mono);
+  font-size: 0.8rem;
 }
 
 .autoplay-card[hidden] {
   display: none;
 }
 
-.autoplay-card .autoplay-title {
-  font-family: var(--sans);
-  font-size: 0.85rem;
-  font-weight: 500;
-  color: var(--text);
-  white-space: nowrap;
+.autoplay-thumb {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 34%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius);
   overflow: hidden;
-  text-overflow: ellipsis;
+  background: var(--surface);
+  border: 1px solid var(--border2);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
 }
 
-.autoplay-card .autoplay-actions {
+.autoplay-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.autoplay-text {
+  max-width: 90%;
+  line-height: 1.45;
+  color: var(--text2);
+}
+
+.autoplay-text b {
+  font-family: var(--sans);
+  font-weight: 600;
+  color: var(--text);
+}
+
+#autoplayCount {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.autoplay-actions {
   display: flex;
-  gap: 0.5rem;
-  margin-top: 0.25rem;
+  gap: 0.6rem;
 }
 
 .autoplay-card button {
   font-family: var(--mono);
-  font-size: 0.7rem;
+  font-size: 0.74rem;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border2);
   border-radius: var(--radius);
-  color: var(--text2);
+  color: var(--text);
   cursor: pointer;
-  padding: 0.3rem 0.65rem;
+  padding: 0.4rem 0.9rem;
+  transition:
+    color 0.15s,
+    border-color 0.15s;
 }
 
 .autoplay-card button:hover {
@@ -2548,7 +2576,369 @@ body.theater-mode .bouncex-wrap.overlay-mode {
   border-color: var(--accent);
 }
 
+.autoplay-ring {
+  flex: 0 0 auto;
+  width: 46px;
+  height: 46px;
+}
+
+.autoplay-ring circle {
+  fill: none;
+  stroke-width: 4;
+}
+
+.autoplay-ring .ring-bg {
+  stroke: var(--surface2);
+}
+
+.autoplay-ring .ring-fg {
+  stroke: var(--accent);
+  stroke-linecap: round;
+}
+
 /* Videos already seen this session, shown dimmed in "More Videos" */
 .more-video-card.watched {
   opacity: 0.5;
+}
+
+/* ── Player settings menu (gear icon) ── */
+.player-controls {
+  position: relative;
+}
+
+#btnSettings {
+  position: relative;
+}
+
+#btnSettings.active {
+  color: var(--accent);
+}
+
+/* small dot on the gear while OSSM is enabled (teal = device connected) */
+#btnSettings.has-dot::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 1.5px solid var(--bg2);
+}
+
+#btnSettings.dot-ok::after {
+  background: var(--teal);
+}
+
+.player-menu {
+  position: absolute;
+  right: 0.75rem;
+  bottom: calc(100% + 0.5rem);
+  width: min(310px, calc(100% - 1.5rem));
+  overflow-y: auto;
+  background: rgba(15, 17, 24, 0.97);
+  border: 1px solid var(--border2);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+  padding: 0.3rem 0;
+  z-index: 30;
+  font-family: var(--sans);
+  color: var(--text);
+}
+
+.player-menu[hidden] {
+  display: none;
+}
+
+.pm-section + .pm-section {
+  border-top: 1px solid var(--border);
+  margin-top: 0.25rem;
+  padding-top: 0.15rem;
+}
+
+.pm-title {
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--accent);
+  padding: 0.45rem 1rem 0.2rem;
+}
+
+.pm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 1rem;
+  min-height: 36px;
+  font-size: 0.84rem;
+  color: var(--text2);
+}
+
+.pm-toggle {
+  cursor: pointer;
+  user-select: none;
+}
+
+.pm-toggle:hover,
+.pm-toggle:focus-visible {
+  background: var(--surface);
+  color: var(--text);
+  outline: none;
+}
+
+.pm-switch {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--surface2);
+  border: 1px solid var(--border2);
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+
+.pm-switch i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text3);
+  transition:
+    transform 0.15s,
+    background 0.15s;
+}
+
+.pm-toggle.on .pm-switch {
+  background: var(--accent-glow);
+  border-color: var(--accent);
+}
+
+.pm-toggle.on .pm-switch i {
+  transform: translateX(16px);
+  background: var(--accent);
+}
+
+.pm-status {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--text3);
+  padding: 0.15rem 1rem 0.35rem;
+}
+
+.pm-status.ok {
+  color: var(--teal);
+}
+
+.pm-status.warn {
+  color: var(--accent);
+}
+
+.pm-slider-row,
+.pm-offset-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.3rem 1rem;
+  font-size: 0.8rem;
+  color: var(--text2);
+}
+
+.pm-slider-row .pm-label,
+.pm-offset-row .pm-label {
+  flex: 0 0 5.6rem;
+}
+
+.pm-slider-row input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
+.pm-val {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--text);
+  min-width: 3.2rem;
+  text-align: right;
+}
+
+.pm-nudge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.pm-nudge button {
+  width: 26px;
+  height: 26px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text2);
+  font-family: var(--mono);
+  cursor: pointer;
+}
+
+.pm-nudge button:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.pm-link {
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: var(--text3);
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.pm-link:hover {
+  color: var(--text);
+}
+
+.pm-hint {
+  font-size: 0.68rem;
+  color: var(--text3);
+  padding: 0 1rem 0.4rem;
+  line-height: 1.4;
+}
+
+/* ── Double-tap seek indicator (mobile) ── */
+.player-video-wrap video {
+  touch-action: manipulation; /* no browser zoom on double-tap */
+}
+
+.skip-indicator {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0.7rem 1.1rem;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 6;
+}
+
+.skip-indicator.left {
+  left: 12%;
+}
+
+.skip-indicator.right {
+  right: 12%;
+}
+
+.skip-indicator.show {
+  animation: skip-fade 0.8s ease-out;
+}
+
+@keyframes skip-fade {
+  0% {
+    opacity: 0;
+    transform: translateY(-50%) scale(0.85);
+  }
+  15% {
+    opacity: 1;
+    transform: translateY(-50%) scale(1);
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* ── Playlist shuffle / loop buttons ── */
+.pl-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.pl-modes {
+  display: inline-flex;
+  gap: 0.25rem;
+}
+
+.pl-mode-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--text3);
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    background 0.15s,
+    border-color 0.15s;
+}
+
+.pl-mode-btn:hover {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.pl-mode-btn.active {
+  color: var(--accent);
+  background: var(--accent-glow);
+  border-color: rgba(240, 180, 41, 0.4);
+}
+
+/* ── Touch screens: roomier targets, same layout as desktop ── */
+@media (pointer: coarse) {
+  .ctrl-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .overlay-toggle-btn {
+    min-height: 36px;
+  }
+  /* invisible extra hit area around the thin progress bar */
+  .progress-bar-wrap::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -14px;
+    bottom: -14px;
+  }
+  .zoom-slider::-webkit-slider-thumb,
+  .volume-slider::-webkit-slider-thumb {
+    width: 18px;
+    height: 18px;
+  }
+  .pm-row {
+    min-height: 44px;
+  }
+  .pm-nudge button {
+    width: 36px;
+    height: 36px;
+  }
+  .pl-mode-btn {
+    width: 34px;
+    height: 34px;
+  }
+  .playlist-track-item {
+    padding-top: 0.6rem;
+    padding-bottom: 0.6rem;
+  }
 }

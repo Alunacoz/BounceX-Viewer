@@ -39,6 +39,8 @@
     offsetMs: 0, // +ve = OSSM moves earlier than video
     homingSpeed: 1000, // steps/s, "syncing speed"
     dhStrokeMs: 120, // DH mode: time for each half-stroke (lower = faster, capped by max speed)
+    strokePct: 100, // live player slider: % of the configured stroke range to use
+    speedPct: 100, // live player slider: % of the configured max speed to use
   }
   const RAMP_ACCEL = 60000 // Sauce app drops accel for 0.8 s after PLAY
 
@@ -139,6 +141,8 @@
     prepTimer: null,
     accelTimer: null,
     btn: null,
+    videoKey: null, // id of the video being played (per-video sync offset)
+    videoOffsetMs: 0,
     scrubbing: false, // user is dragging the progress bar
     holding: false, // startPlay is holding the video while syncing
     inflight: null, // {ms, g, promise} of the prepare() currently running
@@ -326,7 +330,9 @@
   const posOf = (d) => Math.round(clamp(getConfig().invert ? 1 - d : d, 0, 1) * 10000)
   const movePkt = (m) => pMove(m.ms, posOf(m.d), m.ot, m.oe, m.a)
   const pathMs = () =>
-    (S.video.currentTime - S.getOffsetSecs()) * 1000 + getConfig().offsetMs
+    (S.video.currentTime - S.getOffsetSecs()) * 1000 +
+    getConfig().offsetMs +
+    S.videoOffsetMs
 
   // ── Socket ─────────────────────────────────────────────────────────────────
   const canSend = () => !!(S.ws && S.ws.readyState === 1 && S.deviceUp)
@@ -416,13 +422,90 @@
     updateBtn()
   }
 
+  /** Settings-page limits scaled by the player's live Stroke / Speed sliders. */
+  function effectiveLimits(c) {
+    const lo = clamp(c.rangeMin, 0, 100)
+    const hi = Math.max(lo, clamp(c.rangeMax, 0, 100))
+    const top = lo + ((hi - lo) * clamp(c.strokePct, 10, 100)) / 100
+    return {
+      speed: Math.max(100, Math.round((c.maxSpeed * clamp(c.speedPct, 10, 100)) / 100)),
+      rangeMinRaw: Math.round(lo * 100),
+      rangeMaxRaw: Math.round(top * 100),
+    }
+  }
+
   function sendInit() {
     const c = getConfig()
-    send(pU32(CMD.SET_SPEED_LIMIT, c.maxSpeed))
+    const e = effectiveLimits(c)
+    send(pU32(CMD.SET_SPEED_LIMIT, e.speed))
     send(pU32(CMD.SET_GLOBAL_ACCELERATION, c.maxAccel))
-    send(pRange(0, Math.round(clamp(c.rangeMin, 0, 100) * 100)))
-    send(pRange(1, Math.round(clamp(c.rangeMax, 0, 100) * 100)))
+    send(pRange(0, e.rangeMinRaw))
+    send(pRange(1, e.rangeMaxRaw))
     send(pU32(CMD.SET_HOMING_SPEED, c.homingSpeed))
+  }
+
+  let liveTimer = null
+  /** Push the live sliders to the device (debounced). */
+  function scheduleLive() {
+    clearTimeout(liveTimer)
+    liveTimer = setTimeout(() => {
+      if (!canSend() || !S.inited) return // applied by the next init instead
+      const e = effectiveLimits(getConfig())
+      send(pU32(CMD.SET_SPEED_LIMIT, e.speed))
+      send(pRange(1, e.rangeMaxRaw))
+    }, 120)
+  }
+
+  // ── Per-video sync offset (the nudge buttons) ───────────────────────────────
+  const OFFSETS_KEY = 'bx_ossm_video_offsets'
+  function readOffsets() {
+    try {
+      return JSON.parse(localStorage.getItem(OFFSETS_KEY) || '{}')
+    } catch {
+      return {}
+    }
+  }
+  function loadVideoOffset() {
+    S.videoOffsetMs = (S.videoKey && Number(readOffsets()[S.videoKey])) || 0
+  }
+  function saveVideoOffset() {
+    if (!S.videoKey) return
+    const m = readOffsets()
+    if (S.videoOffsetMs) m[S.videoKey] = S.videoOffsetMs
+    else delete m[S.videoKey]
+    try {
+      localStorage.setItem(OFFSETS_KEY, JSON.stringify(m))
+    } catch {}
+  }
+  function setVideoKey(id) {
+    S.videoKey = id || null
+    loadVideoOffset()
+    updateOffsetUI()
+  }
+  /** Apply a changed offset right away: re-PLAY while running, re-sync when paused. */
+  function resyncAfterOffsetChange() {
+    if (!S.enabled || !S.video) return
+    if (S.playing && !S.stalled && !S.waitStart && canSend()) {
+      const t = Math.max(0, pathMs())
+      send(pPlay(Math.round(t)))
+      S.clock = { ms: t, wall: performance.now() }
+    } else {
+      S.prepared = null // next play / prepare re-homes at the shifted position
+      if (S.video.paused) schedulePrepare(false)
+    }
+  }
+  function nudgeOffset(delta) {
+    if (!S.videoKey) return
+    S.videoOffsetMs = clamp(S.videoOffsetMs + delta, -5000, 5000)
+    saveVideoOffset()
+    updateOffsetUI()
+    resyncAfterOffsetChange()
+  }
+  function resetVideoOffset() {
+    S.videoOffsetMs = 0
+    saveVideoOffset()
+    updateOffsetUI()
+    resyncAfterOffsetChange()
   }
 
   function onDeviceReady() {
@@ -780,20 +863,6 @@
     document.addEventListener('touchcancel', end)
   }
 
-  // ── UI ─────────────────────────────────────────────────────────────────────
-  function updateBtn() {
-    const b = S.btn
-    if (!b) return
-    let text = S.note ? 'ossm: other tab' : 'ossm: off'
-    if (S.enabled) {
-      if (!S.ws || S.ws.readyState !== 1) text = 'ossm: connecting…'
-      else if (!S.deviceUp) text = 'ossm: no device'
-      else text = 'ossm: on'
-    }
-    b.textContent = text
-    b.classList.toggle('active', S.enabled && S.deviceUp)
-  }
-
   function setEnabled(on) {
     S.enabled = on
     if (on) S.note = ''
@@ -814,18 +883,112 @@
     updateBtn()
   }
 
-  function injectButton() {
-    if (document.getElementById('ossmBtn')) return
-    const anchor = document.getElementById('bxSelectWrap')
-    if (!anchor) return
-    const b = document.createElement('button')
-    b.className = 'overlay-toggle-btn'
-    b.id = 'ossmBtn'
-    b.title = 'Sync an OSSM (via OSSM Sauce firmware) to this video'
-    b.addEventListener('click', () => setEnabled(!S.enabled))
-    anchor.parentNode.insertBefore(b, anchor)
-    S.btn = b
-    updateBtn()
+  // ── UI (lives in the player's gear menu) ───────────────────────────────────
+  const UI = { built: false, status: null, off: null, offHint: null }
+
+  function statusText() {
+    if (S.note) return 'In use by another tab'
+    if (!S.enabled) return 'Off'
+    if (!S.ws || S.ws.readyState !== 1) return 'Connecting to relay…'
+    if (!S.deviceUp) return 'Relay connected — no OSSM found'
+    return 'Connected'
+  }
+
+  /** Repaint status text + gear dot (does NOT repaint the whole menu). */
+  function paintStatus() {
+    if (UI.status) {
+      UI.status.textContent = statusText()
+      UI.status.className =
+        'pm-status ' + (S.enabled && S.deviceUp ? 'ok' : S.enabled ? 'warn' : '')
+    }
+    const gear = document.getElementById('btnSettings')
+    if (gear) {
+      gear.classList.toggle('has-dot', S.enabled)
+      gear.classList.toggle('dot-ok', S.enabled && S.deviceUp)
+    }
+  }
+
+  function updateBtn() {
+    paintStatus()
+    if (window.PlayerMenu) window.PlayerMenu.refresh() // repaints toggles + hooks
+  }
+
+  function updateOffsetUI() {
+    if (!UI.off) return
+    const v = S.videoOffsetMs
+    UI.off.textContent = `${v > 0 ? '+' : ''}${v} ms`
+    const g = getConfig().offsetMs
+    UI.offHint.textContent =
+      'Saved for this video. + = OSSM moves earlier.' +
+      (g ? ` (Global offset ${g > 0 ? '+' : ''}${g} ms also applies.)` : '')
+  }
+
+  function addOssmMenu() {
+    if (!window.PlayerMenu || UI.built) return
+    UI.built = true
+    window.PlayerMenu.addToggle({
+      section: 'OSSM',
+      order: 10,
+      label: 'Enable OSSM',
+      get: () => S.enabled,
+      set: (on) => setEnabled(on),
+    })
+
+    const body = document.createElement('div')
+    body.className = 'pm-ossm'
+    body.innerHTML =
+      '<div class="pm-status" id="ossmStatus"></div>' +
+      '<div class="pm-slider-row"><span class="pm-label">Stroke length</span>' +
+      '<input type="range" id="ossmStroke" min="10" max="100" step="5">' +
+      '<span class="pm-val" id="ossmStrokeVal"></span></div>' +
+      '<div class="pm-slider-row"><span class="pm-label">Max speed</span>' +
+      '<input type="range" id="ossmSpeed" min="10" max="100" step="5">' +
+      '<span class="pm-val" id="ossmSpeedVal"></span></div>' +
+      '<div class="pm-offset-row"><span class="pm-label">Sync offset</span>' +
+      '<span class="pm-nudge"><button type="button" id="ossmOffMinus" title="OSSM later">−</button>' +
+      '<span class="pm-val" id="ossmOffVal"></span>' +
+      '<button type="button" id="ossmOffPlus" title="OSSM earlier">+</button></span>' +
+      '<button type="button" class="pm-link" id="ossmOffReset">Reset</button></div>' +
+      '<div class="pm-hint" id="ossmOffHint"></div>'
+    window.PlayerMenu.addCustom('OSSM', body)
+
+    UI.status = body.querySelector('#ossmStatus')
+    UI.off = body.querySelector('#ossmOffVal')
+    UI.offHint = body.querySelector('#ossmOffHint')
+    const stroke = body.querySelector('#ossmStroke')
+    const speed = body.querySelector('#ossmSpeed')
+    const strokeVal = body.querySelector('#ossmStrokeVal')
+    const speedVal = body.querySelector('#ossmSpeedVal')
+
+    const paintSliders = () => {
+      const c = getConfig()
+      stroke.value = String(c.strokePct)
+      speed.value = String(c.speedPct)
+      strokeVal.textContent = `${c.strokePct}%`
+      speedVal.textContent = `${c.speedPct}%`
+    }
+    stroke.addEventListener('input', () => {
+      setConfig({ strokePct: Number(stroke.value) })
+      strokeVal.textContent = `${stroke.value}%`
+      scheduleLive()
+    })
+    speed.addEventListener('input', () => {
+      setConfig({ speedPct: Number(speed.value) })
+      speedVal.textContent = `${speed.value}%`
+      scheduleLive()
+    })
+    body.querySelector('#ossmOffMinus').addEventListener('click', () => nudgeOffset(-10))
+    body.querySelector('#ossmOffPlus').addEventListener('click', () => nudgeOffset(10))
+    body.querySelector('#ossmOffReset').addEventListener('click', resetVideoOffset)
+
+    window.PlayerMenu.onRefresh(() => {
+      paintSliders()
+      updateOffsetUI()
+      paintStatus()
+    })
+    paintSliders()
+    updateOffsetUI()
+    paintStatus()
   }
 
   // ── Hooks into player-core.js ──────────────────────────────────────────────
@@ -862,7 +1025,7 @@
 
       wireVideo(opts.video)
       wireScrub()
-      injectButton()
+      addOssmMenu()
       let on = getConfig().enabled
       try {
         const ss = sessionStorage.getItem('bx_ossm_on')
@@ -943,5 +1106,5 @@
     document.addEventListener('DOMContentLoaded', bootIdle)
   else bootIdle()
 
-  window.BxOssm = { getConfig, setConfig, CFG_DEFAULTS, preview }
+  window.BxOssm = { getConfig, setConfig, CFG_DEFAULTS, preview, setVideoKey }
 })()

@@ -4,7 +4,6 @@
  * Handles single-video watch mode (watch.html?v=...).
  * All shared rendering/controls logic lives in player-core.js.
  * This file is responsible for:
- *   - Service Worker registration
  *   - Loading video meta + bx files
  *   - Building the single-video page HTML
  *   - Wiring the bx-file dropdown and marker list (single-video only)
@@ -13,20 +12,6 @@
  *     the browser's "user has interacted" autoplay permission is kept)
  *   - Loading "more videos" sidebar suggestions (with a session watch history)
  */
-
-// ── Service Worker ────────────────────────────────────────────────────────────
-
-if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
-  // Versioned URL: a new server start => new worker => old caches dropped.
-  const cfgP = window._bxConfigP || Promise.resolve(null)
-  cfgP
-    .then((cfg) =>
-      navigator.serviceWorker.register(
-        'sw.js?v=' + ((cfg && cfg.swVersion) || 0),
-      ),
-    )
-    .catch(() => {})
-}
 
 // ── Shared state ──────────────────────────────────────────────────────────────
 
@@ -151,6 +136,7 @@ async function loadPlayer(id) {
 
     document.title = `${data.meta.title || id} – BounceX Viewer`
     markWatched(id)
+    if (window.BxOssm) BxOssm.setVideoKey(id)
 
     layout.innerHTML = buildPlayerHTML(data.meta, id, data.markers, data.bxSources)
     setupPlayer(data)
@@ -352,6 +338,10 @@ function setupPlayer(data) {
 
   // ── Seeking overlays ────────────────────────────────────────────────────────
   function onSeeking() {
+    // "Buffering…" (a separate, semi-transparent overlay) used to show through
+    // underneath "Seeking…" while seeking; only one may be visible at a time.
+    if (videoBufferingOverlay)
+      videoBufferingOverlay.setAttribute('aria-hidden', 'true')
     if (videoSeekingOverlay) videoSeekingOverlay.removeAttribute('aria-hidden')
     if (videoSeekingOverlayText)
       videoSeekingOverlayText.textContent = 'Seeking…'
@@ -386,6 +376,9 @@ function setupPlayer(data) {
 
   function onWaiting() {
     if (!hasCanPlayed) return
+    // A seek also fires 'waiting'; the Seeking overlay already covers that.
+    if (videoSeekingOverlay && !videoSeekingOverlay.hasAttribute('aria-hidden'))
+      return
     if (videoBufferingOverlay)
       videoBufferingOverlay.removeAttribute('aria-hidden')
   }
@@ -465,8 +458,6 @@ function setupPlayer(data) {
   try {
     loopOn = sessionStorage.getItem('bx_loop') === '1'
   } catch {}
-  let autoplayBtn = null
-  let loopBtn = null
   let acTimer = null
   let switching = false
 
@@ -476,79 +467,100 @@ function setupPlayer(data) {
   acCard.className = 'autoplay-card'
   acCard.id = 'autoplayCard'
   acCard.hidden = true
+  // Top to bottom: thumbnail, "Autoplaying … in N seconds…", buttons, ring.
+  const RING_R = 20
+  const RING_C = 2 * Math.PI * RING_R
   acCard.innerHTML =
-    '<div>Up next in <b id="autoplayCount">0</b>s</div>' +
-    '<div class="autoplay-title" id="autoplayTitle"></div>' +
+    '<div class="autoplay-thumb" id="autoplayThumb"><img id="autoplayThumbImg" alt=""></div>' +
+    '<div class="autoplay-text">Autoplaying <b id="autoplayTitle"></b> in ' +
+    '<span id="autoplayCount">0</span> <span id="autoplayUnit">seconds</span>…</div>' +
     '<div class="autoplay-actions">' +
     '<button type="button" id="autoplayNow">Play now</button>' +
-    '<button type="button" id="autoplayCancel">Cancel</button></div>'
+    '<button type="button" id="autoplayCancel">Cancel</button></div>' +
+    '<svg class="autoplay-ring" viewBox="0 0 48 48" aria-hidden="true">' +
+    '<circle class="ring-bg" cx="24" cy="24" r="' + RING_R + '"/>' +
+    '<circle class="ring-fg" id="autoplayRing" cx="24" cy="24" r="' + RING_R + '"' +
+    ' transform="rotate(-90 24 24)"/></svg>'
   if (wrapEl) wrapEl.appendChild(acCard)
   const acCount = acCard.querySelector('#autoplayCount')
+  const acUnit = acCard.querySelector('#autoplayUnit')
   const acTitle = acCard.querySelector('#autoplayTitle')
+  const acThumb = acCard.querySelector('#autoplayThumb')
+  const acThumbImg = acCard.querySelector('#autoplayThumbImg')
+  const acRing = acCard.querySelector('#autoplayRing')
 
-  function updateToggleButtons() {
-    const ap = typeof getSettings === 'function' && getSettings().autoplay === true
-    if (autoplayBtn) {
-      autoplayBtn.textContent = `autoplay: ${ap ? 'on' : 'off'}`
-      autoplayBtn.classList.toggle('active', ap)
-    }
-    if (loopBtn) {
-      loopBtn.textContent = `loop: ${loopOn ? 'on' : 'off'}`
-      loopBtn.classList.toggle('active', loopOn)
-    }
-  }
-
-  function injectToggleButtons() {
-    const anchor = document.getElementById('bxSelectWrap')
-    if (!anchor || document.getElementById('autoplayBtn')) return
-    const mk = (btnId, title) => {
-      const b = document.createElement('button')
-      b.className = 'overlay-toggle-btn'
-      b.id = btnId
-      b.title = title
-      b.type = 'button'
-      anchor.parentNode.insertBefore(b, anchor)
-      return b
-    }
-    autoplayBtn = mk('autoplayBtn', 'Play the next suggested video when this one ends')
-    loopBtn = mk('loopBtn', 'Repeat this video when it ends')
-    autoplayBtn.addEventListener('click', () => {
-      const on = !(getSettings().autoplay === true)
-      setSettings({ autoplay: on })
-      if (!on) cancelCountdown()
-      updateToggleButtons()
+  /** Loop + Autoplay live in the player's gear menu. */
+  function registerMenuToggles() {
+    if (!window.PlayerMenu) return
+    window.PlayerMenu.addToggle({
+      section: 'Playback',
+      order: 10,
+      label: 'Loop video',
+      get: () => loopOn,
+      set: (on) => {
+        loopOn = on
+        try {
+          sessionStorage.setItem('bx_loop', on ? '1' : '0')
+        } catch {}
+        if (on) cancelCountdown()
+      },
     })
-    loopBtn.addEventListener('click', () => {
-      loopOn = !loopOn
-      try {
-        sessionStorage.setItem('bx_loop', loopOn ? '1' : '0')
-      } catch {}
-      if (loopOn) cancelCountdown()
-      updateToggleButtons()
+    window.PlayerMenu.addToggle({
+      section: 'Playback',
+      order: 20,
+      label: 'Autoplay next video',
+      get: () => typeof getSettings === 'function' && getSettings().autoplay === true,
+      set: (on) => {
+        setSettings({ autoplay: on })
+        if (!on) cancelCountdown()
+      },
     })
-    updateToggleButtons()
   }
 
   function cancelCountdown() {
     clearInterval(acTimer)
     acTimer = null
     acCard.hidden = true
+    // reset the ring so the next countdown starts closed again
+    acRing.style.transition = 'none'
+    acRing.style.strokeDashoffset = '0'
   }
 
   function startCountdown(secs, next) {
     cancelCountdown()
-    let left = secs
-    acCount.textContent = String(left)
     acTitle.textContent = next.title
+    if (next.thumb) {
+      acThumbImg.src = next.thumb
+      acThumb.style.display = ''
+    } else {
+      acThumbImg.removeAttribute('src')
+      acThumb.style.display = 'none'
+    }
+    const endAt = performance.now() + secs * 1000
+    const paintSecs = () => {
+      const left = Math.max(0, Math.ceil((endAt - performance.now()) / 1000))
+      acCount.textContent = String(left)
+      acUnit.textContent = left === 1 ? 'second' : 'seconds'
+      return left
+    }
+    paintSecs()
     acCard.hidden = false
+
+    // Ring: starts as a closed circle and opens up as the time runs out.
+    acRing.style.strokeDasharray = String(RING_C)
+    acRing.style.transition = 'none'
+    acRing.style.strokeDashoffset = '0'
+    void acRing.getBoundingClientRect() // commit the closed state first
+    acRing.style.transition = `stroke-dashoffset ${secs}s linear`
+    acRing.style.strokeDashoffset = String(RING_C)
+
     acTimer = setInterval(() => {
-      left--
-      acCount.textContent = String(Math.max(left, 0))
-      if (left <= 0) {
+      paintSecs()
+      if (performance.now() >= endAt) {
         cancelCountdown()
         goNext(next.id)
       }
-    }, 1000)
+    }, 100)
   }
 
   async function goNext(nextId) {
@@ -606,7 +618,7 @@ function setupPlayer(data) {
   })
 
   engine.loadBxData(path, totalFrames, bxSources[0].effects || [], bxSources[0]._peaks || [])
-  injectToggleButtons()
+  registerMenuToggles()
 
   // ── Auto-detect real duration from the video element ───────────────────────
   function onVideoMetadataLoaded() {
@@ -714,6 +726,7 @@ function setupPlayer(data) {
     video.play().catch(() => {})
 
     markWatched(id)
+    if (window.BxOssm) BxOssm.setVideoKey(id)
     document.title = `${meta.title || id} – BounceX Viewer`
     history.pushState({ v: id }, '', `watch.html?v=${encodeURIComponent(id)}`)
     loadMoreVideos(id, meta.tags || [])
@@ -824,7 +837,13 @@ async function loadMoreVideos(currentId, currentTags) {
     const ordered = [...fresh, ...seen]
 
     const top = fresh[0].meta
-    nextVideo = { id: top._folder, title: top.title || top._folder }
+    nextVideo = {
+      id: top._folder,
+      title: top.title || top._folder,
+      thumb: top.thumbnail
+        ? `${VIDEO_BASE}/${encodeURIComponent(top._folder)}/${encodeURIComponent(top.thumbnail)}`
+        : null,
+    }
 
     container.innerHTML = ordered
       .slice(0, 5)

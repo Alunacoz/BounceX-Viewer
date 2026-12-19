@@ -597,6 +597,10 @@ function createPlayerEngine(opts) {
   let wasPlayingBeforeSeek = false
   let seekingLongTimer = null
   let scrubbing = false
+  // A seek that landed at the very end of a video that was playing. Resuming
+  // play() from there would restart it from 0 (looks like a loop), so it is
+  // treated as the video finishing instead (see settleAtEnd).
+  let endAfterSeek = false
   let hideControlsTimer = null
   let isTheater = false
 
@@ -1079,9 +1083,23 @@ function createPlayerEngine(opts) {
     playIcon.innerHTML = `<polygon points="5,3 19,12 5,21"/>`
   })
   video.addEventListener('ended', () => {
+    endAfterSeek = false
     playIcon.innerHTML = `<polygon points="5,3 19,12 5,21"/>`
     if (onEnded) onEnded()
   })
+
+  const isAtEnd = () =>
+    Number.isFinite(video.duration) &&
+    video.duration > 0 &&
+    video.currentTime >= video.duration - 0.1
+
+  /** Seeked to the end while playing: finish like a natural end, don't restart. */
+  function settleAtEnd() {
+    endAfterSeek = false
+    wasPlayingBeforeSeek = false
+    playIcon.innerHTML = `<polygon points="5,3 19,12 5,21"/>`
+    if (onEnded) onEnded()
+  }
 
   btnRewind.addEventListener('click', () => {
     video.currentTime = Math.max(0, video.currentTime - 5)
@@ -1092,6 +1110,7 @@ function createPlayerEngine(opts) {
 
   document.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return
+    if (e.target.closest && e.target.closest('.player-menu')) return
     if (e.code === 'Space') {
       e.preventDefault()
       togglePlay()
@@ -1108,6 +1127,7 @@ function createPlayerEngine(opts) {
     if (e.code !== 'Space') return
     const tag = e.target.tagName
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
+    if (e.target.closest && e.target.closest('.player-menu')) return
     e.preventDefault()
   })
 
@@ -1116,7 +1136,8 @@ function createPlayerEngine(opts) {
     // Only capture "was it playing?" on the FIRST seeking of a series. Each
     // seeking pauses the video, so on a rapid second seek `!video.paused` is
     // false and would wipe the real answer, leaving the video paused.
-    if (!isSeeking) wasPlayingBeforeSeek = !video.paused
+    // (While a seek-to-end is being held, the pause is ours, not the user's.)
+    if (!isSeeking && !endAfterSeek) wasPlayingBeforeSeek = !video.paused
     isSeeking = true
     video.pause()
     clearTimeout(seekingLongTimer)
@@ -1137,7 +1158,18 @@ function createPlayerEngine(opts) {
     seekingLongTimer = null
     isSeeking = false
     smoothTime = video.currentTime || 0
-    if (wasPlayingBeforeSeek) video.play()
+    if (wasPlayingBeforeSeek) {
+      if (isAtEnd()) {
+        // Calling play() on a video sitting at its end restarts it from 0.
+        // While the finger/mouse is still down the user may drag back, so
+        // only finish once they let go.
+        endAfterSeek = true
+        if (!scrubbing) settleAtEnd()
+      } else {
+        endAfterSeek = false
+        video.play()
+      }
+    }
     if (onSeeked) onSeeked()
   })
 
@@ -1190,9 +1222,12 @@ function createPlayerEngine(opts) {
   document.addEventListener('mousemove', (e) => {
     if (scrubbing) seekTo(e.clientX)
   })
-  document.addEventListener('mouseup', () => {
+  const endScrub = () => {
     scrubbing = false
-  })
+    if (endAfterSeek && isAtEnd() && !video.seeking) settleAtEnd()
+    else if (!isAtEnd()) endAfterSeek = false
+  }
+  document.addEventListener('mouseup', endScrub)
 
   progressWrap.addEventListener(
     'touchstart',
@@ -1209,9 +1244,8 @@ function createPlayerEngine(opts) {
     },
     { passive: true },
   )
-  document.addEventListener('touchend', () => {
-    scrubbing = false
-  })
+  document.addEventListener('touchend', endScrub)
+  document.addEventListener('touchcancel', endScrub)
 
   // ── Fullscreen ──────────────────────────────────────────────────────────────
   function anchorOverlay() {
@@ -1230,7 +1264,7 @@ function createPlayerEngine(opts) {
     anchorOverlay()
     clearTimeout(hideControlsTimer)
     hideControlsTimer = setTimeout(() => {
-      if (isImmersive()) {
+      if (isImmersive() && !document.querySelector('.player-menu.open')) {
         container.classList.remove('controls-visible')
         if (controls) controls.classList.remove('controls-visible')
         anchorOverlay()
@@ -1250,6 +1284,7 @@ function createPlayerEngine(opts) {
   function onEnterFullscreen() {
     const container = document.getElementById('playerContainer')
     container.classList.add('fullscreen-active')
+    lockOrientationOnMobile()
     // Double-rAF: first frame browser applies fullscreen UA styles;
     // second frame layout is stable and getBoundingClientRect is reliable.
     requestAnimationFrame(() =>
@@ -1262,6 +1297,7 @@ function createPlayerEngine(opts) {
 
   function onExitFullscreen() {
     const container = document.getElementById('playerContainer')
+    unlockOrientation()
     container.classList.remove('fullscreen-active', 'controls-visible')
     const controls = container.querySelector('.player-controls')
     if (controls) controls.classList.remove('controls-visible')
@@ -1350,6 +1386,121 @@ function createPlayerEngine(opts) {
     { passive: true },
   )
 
+  // ── Mobile fullscreen: match the screen to the video's shape ────────────────
+  function lockOrientationOnMobile() {
+    try {
+      if (
+        window.matchMedia('(pointer: coarse)').matches &&
+        screen.orientation &&
+        screen.orientation.lock
+      ) {
+        const want = video.videoWidth >= video.videoHeight ? 'landscape' : 'portrait'
+        screen.orientation.lock(want).catch(() => {})
+      }
+    } catch {}
+  }
+  function unlockOrientation() {
+    try {
+      if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock()
+    } catch {}
+  }
+
+  // ── Mobile: double-tap the left / right side of the video to seek ∓10 s ────
+  // (Keeps chaining like YouTube: further quick taps keep skipping.)
+  const SKIP_SECS = 10
+  let tapStart = null
+  let lastTap = { t: 0, x: 0 }
+  let skipAcc = { side: '', total: 0, t: 0 }
+  let skipIndicator = null
+
+  function showSkipIndicator(side, secs) {
+    const wrap = document.getElementById('videoWrap')
+    if (!wrap) return
+    const now = Date.now()
+    skipAcc = now - skipAcc.t < 800 && skipAcc.side === side
+      ? { side, total: skipAcc.total + secs, t: now }
+      : { side, total: secs, t: now }
+    if (!skipIndicator) {
+      skipIndicator = document.createElement('div')
+      wrap.appendChild(skipIndicator)
+    }
+    skipIndicator.className = `skip-indicator ${side}`
+    skipIndicator.textContent = `${side === 'left' ? '−' : '+'}${skipAcc.total} s`
+    void skipIndicator.offsetWidth // restart the fade animation
+    skipIndicator.classList.add('show')
+  }
+
+  function skipBy(delta) {
+    if (!Number.isFinite(video.duration) || video.duration <= 0) return
+    video.currentTime = Math.min(video.duration, Math.max(0, video.currentTime + delta))
+    showSkipIndicator(delta < 0 ? 'left' : 'right', Math.abs(delta))
+  }
+
+  video.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length === 1)
+        tapStart = { x: e.touches[0].clientX, y: e.touches[0].clientY }
+    },
+    { passive: true },
+  )
+  video.addEventListener(
+    'touchend',
+    (e) => {
+      if (!tapStart || e.changedTouches.length !== 1) return
+      const t = e.changedTouches[0]
+      if (Math.hypot(t.clientX - tapStart.x, t.clientY - tapStart.y) > 20) {
+        lastTap.t = 0 // it was a drag, not a tap
+        return
+      }
+      const now = Date.now()
+      const isDouble = now - lastTap.t < 350 && Math.abs(t.clientX - lastTap.x) < 80
+      lastTap = { t: now, x: t.clientX }
+      if (!isDouble) return
+      const rect = video.getBoundingClientRect()
+      const rel = (t.clientX - rect.left) / rect.width
+      if (rel > 0.4 && rel < 0.6) return // middle third: leave alone
+      if (e.cancelable) e.preventDefault()
+      skipBy(rel < 0.5 ? -SKIP_SECS : SKIP_SECS)
+    },
+    { passive: false },
+  )
+
+  // ── Keep the phone screen awake while playing ───────────────────────────────
+  // Needs a secure context (https:// or localhost); elsewhere navigator.wakeLock
+  // does not exist and this quietly does nothing.
+  let wakeLock = null
+  const wantAwake = () => {
+    try {
+      return typeof getSettings !== 'function' || getSettings().keepAwake !== false
+    } catch {
+      return true
+    }
+  }
+  async function acquireWake() {
+    if (!('wakeLock' in navigator) || wakeLock) return
+    if (document.visibilityState !== 'visible' || !wantAwake()) return
+    try {
+      const lock = await navigator.wakeLock.request('screen')
+      wakeLock = lock
+      lock.addEventListener('release', () => {
+        if (wakeLock === lock) wakeLock = null
+      })
+    } catch {}
+  }
+  function releaseWake() {
+    const lock = wakeLock
+    wakeLock = null
+    if (lock) lock.release().catch(() => {})
+  }
+  video.addEventListener('play', acquireWake)
+  video.addEventListener('pause', releaseWake)
+  video.addEventListener('ended', releaseWake)
+  document.addEventListener('visibilitychange', () => {
+    // the browser drops the lock when the tab is hidden; take it back on return
+    if (document.visibilityState === 'visible' && !video.paused) acquireWake()
+  })
+
   // ── ResizeObserver + start loop ─────────────────────────────────────────────
   new ResizeObserver(resizeCanvas).observe(bxWrap)
   resizeCanvas()
@@ -1394,6 +1545,11 @@ function createPlayerEngine(opts) {
     /** Update the path start offset in seconds (0 = no offset). */
     setOffset(secs) {
       offsetSecs = Number.isFinite(secs) ? secs : 0
+    },
+    /** Re-apply the "keep screen on" setting right now (menu toggle). */
+    refreshWakeLock() {
+      if (!video.paused && wantAwake()) acquireWake()
+      else releaseWake()
     },
   }
 }

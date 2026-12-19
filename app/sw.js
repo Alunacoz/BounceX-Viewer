@@ -5,12 +5,12 @@
  * through to the network. The browser and server handle these natively — any SW
  * interception of Range requests corrupts the responses and breaks seeking.
  *
- * Non-range requests (settings, manifests, first metadata load) are cached
- * normally so the app works offline and loads faster on repeat visits.
+ * Everything else is fetched NETWORK-FIRST (so updates show up immediately)
+ * and copied into a cache that is only used if the server is unreachable.
  */
 
-// Cache name comes from the ?v= query on the registration URL (player.js sets
-// it from a value the server generates on every start). No file has to be
+// Cache name comes from the ?v= query on the registration URL (nav-config.js
+// sets it from a value the server generates on every start). No file has to be
 // rewritten at launch, so the working tree stays clean for `git pull`.
 // (Deliberately a one-liner with its own name: the old `strip-cache-name` git
 // filter deletes lines containing the previous variable name when committing.)
@@ -48,21 +48,6 @@ self.addEventListener('activate', (event) => {
   )
 })
 
-function isMutableRequest(url) {
-  // These files are frequently updated — always fetch fresh.
-  try {
-    const path = new URL(url).pathname
-    return (
-      path.endsWith('/manifest.json') ||
-      path.endsWith('/meta.json') ||
-      path.endsWith('.bx') ||
-      path.endsWith('.js')
-    )
-  } catch {
-    return false
-  }
-}
-
 self.addEventListener('fetch', (event) => {
   const { request } = event
   if (request.method !== 'GET') return
@@ -72,27 +57,31 @@ self.addEventListener('fetch', (event) => {
   // which stalls the stream the browser is reading for moov atom discovery.
   if (isVideoRequest(request.url)) return
 
-  // manifest.json and meta.json must always be fresh so manager changes
-  // show immediately without a hard refresh.
-  if (isMutableRequest(request.url)) {
-    event.respondWith(fetch(request).catch(() => caches.match(request)))
-    return
-  }
+  // Only handle our own origin (fonts etc. are left to the browser).
+  if (new URL(request.url).origin !== self.location.origin) return
 
-  // Non-video requests are safe to cache normally.
+  // NETWORK FIRST for everything else (pages, scripts, styles, config.json,
+  // manifests...). The server is local, so this costs nothing, and it means a
+  // new version of the app is picked up on the very next load: a cache-first
+  // worker kept serving the previous version's HTML/CSS (and even config.json,
+  // which carries the service-worker version) until a hard refresh. The cache
+  // is only a fallback for when the server cannot be reached.
   event.respondWith(
     (async () => {
-      const cache = await caches.open(CACHE_ID)
-      const cached = await cache.match(request)
-      if (cached) return cached
-
-      const response = await fetch(request)
-      if (!response.ok) return response
-
       try {
-        cache.put(request, response.clone())
-      } catch (_) {}
-      return response
+        const response = await fetch(request)
+        if (response.ok && response.status === 200) {
+          try {
+            const cache = await caches.open(CACHE_ID)
+            await cache.put(request, response.clone())
+          } catch (_) {}
+        }
+        return response
+      } catch (err) {
+        const cached = await caches.match(request)
+        if (cached) return cached
+        throw err
+      }
     })(),
   )
 })

@@ -1751,6 +1751,15 @@ class ManagerHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(APP_DIR), **kwargs)
 
+    def end_headers(self):
+        # manager.html and friends must never come from the browser's cache,
+        # or a new version would need a hard refresh. (JSON responses already
+        # set their own Cache-Control; don't add a duplicate.)
+        buffered = getattr(self, "_headers_buffer", [])
+        if not any(h.lower().startswith(b"cache-control") for h in buffered):
+            self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
     def do_GET(self):
         path = urlparse(self.path).path.rstrip("/")
         if path == "/manager-api/config":

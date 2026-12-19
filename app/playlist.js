@@ -206,7 +206,17 @@ function buildPlaylistHTML(playlist, metas) {
 
   <aside class="player-sidebar">
     <div class="sidebar-section">
-      <div class="sidebar-title">${escHtml(playlist.title || 'Playlist')} — ${metas.length} videos</div>
+      <div class="sidebar-title pl-title-row">
+        <span>${escHtml(playlist.title || 'Playlist')} — ${metas.length} videos</span>
+        <span class="pl-modes">
+          <button type="button" class="pl-mode-btn" id="plShuffleBtn" title="Shuffle" aria-label="Shuffle">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+          </button>
+          <button type="button" class="pl-mode-btn" id="plRepeatBtn" title="Loop playlist" aria-label="Loop playlist">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+          </button>
+        </span>
+      </div>
       <div class="playlist-track-list" id="playlistTrackList">
         ${trackerItems}
       </div>
@@ -298,26 +308,21 @@ function setupPlaylistPlayer(playlist, metas) {
     },
   })
 
-  const loopAnchor = document.getElementById('bxSelectWrap')
-  if (loopAnchor) {
-    const loopBtn = document.createElement('button')
-    loopBtn.className = 'overlay-toggle-btn'
-    loopBtn.id = 'loopBtn'
-    loopBtn.type = 'button'
-    loopBtn.title = 'Repeat this video when it ends'
-    const paintLoop = () => {
-      loopBtn.textContent = `loop: ${loopOn ? 'on' : 'off'}`
-      loopBtn.classList.toggle('active', loopOn)
-    }
-    loopBtn.addEventListener('click', () => {
-      loopOn = !loopOn
-      try {
-        sessionStorage.setItem('bx_loop', loopOn ? '1' : '0')
-      } catch {}
-      paintLoop()
+  // Loop the current video lives in the gear menu (repeat the whole playlist
+  // is the button next to the playlist title).
+  if (window.PlayerMenu) {
+    window.PlayerMenu.addToggle({
+      section: 'Playback',
+      order: 10,
+      label: 'Loop video',
+      get: () => loopOn,
+      set: (on) => {
+        loopOn = on
+        try {
+          sessionStorage.setItem('bx_loop', on ? '1' : '0')
+        } catch {}
+      },
     })
-    loopAnchor.parentNode.insertBefore(loopBtn, loopAnchor)
-    paintLoop()
   }
 
   video.addEventListener('error', () => {
@@ -332,10 +337,89 @@ function setupPlaylistPlayer(playlist, metas) {
     return -1
   }
 
-  function goTrack(dir) {
-    const i = findPlayable(currentIndex + dir, dir)
-    if (i !== -1) loadTrack(i)
+  // ── Shuffle / loop playlist (remembered per tab) ────────────────────────────
+  const readFlag = (k) => {
+    try {
+      return sessionStorage.getItem(k) === '1'
+    } catch {
+      return false
+    }
   }
+  const saveFlag = (k, v) => {
+    try {
+      sessionStorage.setItem(k, v ? '1' : '0')
+    } catch {}
+  }
+  let shuffleOn = readFlag('bx_pl_shuffle')
+  let repeatOn = readFlag('bx_pl_repeat')
+  let order = metas.map((_, i) => i) // play order (indexes into metas)
+  let pos = 0 // where the current track sits in `order`
+
+  function shuffled(list) {
+    const a = [...list]
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[a[i], a[j]] = [a[j], a[i]]
+    }
+    return a
+  }
+
+  /** (Re)build the play order around the track that should come first/now. */
+  function buildOrder(current) {
+    const all = metas.map((_, i) => i)
+    if (!shuffleOn) {
+      order = all
+      pos = Math.max(0, current)
+      return
+    }
+    order = [current, ...shuffled(all.filter((i) => i !== current))]
+    pos = 0
+  }
+
+  function goTrack(dir) {
+    const n = order.length
+    let p = pos
+    for (let tries = 0; tries < n; tries++) {
+      p += dir
+      if (p >= n || p < 0) {
+        if (!repeatOn) return // end (or start) of the playlist
+        if (shuffleOn && p >= n) {
+          // a new shuffled lap; don't open it with the track that just played
+          order = shuffled(metas.map((_, i) => i))
+          if (n > 1 && order[0] === currentIndex)
+            [order[0], order[1]] = [order[1], order[0]]
+        }
+        p = p >= n ? 0 : n - 1
+      }
+      const idx = order[p]
+      if (!metas[idx]._missing) {
+        pos = p
+        loadTrack(idx)
+        return
+      }
+    }
+  }
+
+  const shuffleBtn = document.getElementById('plShuffleBtn')
+  const repeatBtn = document.getElementById('plRepeatBtn')
+  function paintModes() {
+    shuffleBtn.classList.toggle('active', shuffleOn)
+    repeatBtn.classList.toggle('active', repeatOn)
+    shuffleBtn.title = shuffleOn ? 'Shuffle: on' : 'Shuffle: off'
+    repeatBtn.title = repeatOn ? 'Loop playlist: on' : 'Loop playlist: off'
+  }
+  shuffleBtn.addEventListener('click', () => {
+    shuffleOn = !shuffleOn
+    saveFlag('bx_pl_shuffle', shuffleOn)
+    buildOrder(currentIndex)
+    paintModes()
+  })
+  repeatBtn.addEventListener('click', () => {
+    repeatOn = !repeatOn
+    saveFlag('bx_pl_repeat', repeatOn)
+    paintModes()
+  })
+  paintModes()
 
   function updateInfoPanel(meta, index) {
     const folder = meta._folder
@@ -393,8 +477,11 @@ function setupPlaylistPlayer(playlist, metas) {
   async function loadTrack(index) {
     const token = ++loadToken
     currentIndex = index
+    const k = order.indexOf(index)
+    if (k >= 0) pos = k // clicking a track in the list moves the play position
     const meta = metas[index]
     const folder = meta._folder
+    if (window.BxOssm) BxOssm.setVideoKey(folder)
 
     updateInfoPanel(meta, index)
     hideWarn()
@@ -517,6 +604,10 @@ function setupPlaylistPlayer(playlist, metas) {
   })
 
   // ── Start first playable track ──────────────────────────────────────────────
-  const first = findPlayable(0, 1)
-  loadTrack(first === -1 ? 0 : first)
+  const playable = metas.map((_, i) => i).filter((i) => !metas[i]._missing)
+  let first = playable.length ? playable[0] : 0
+  if (shuffleOn && playable.length)
+    first = playable[Math.floor(Math.random() * playable.length)]
+  buildOrder(first)
+  loadTrack(first)
 }
