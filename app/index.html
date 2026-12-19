@@ -69,6 +69,16 @@
         <div class="section-header">
           <h1 class="section-title">All Videos</h1>
           <span class="section-count" id="videoCount">— videos</span>
+          <div class="sort-controls" aria-label="Sort videos">
+            <label class="sort-label" for="sortSelect">Sort</label>
+            <select id="sortSelect" class="sort-select"></select>
+            <button
+              id="sortDirBtn"
+              class="sort-dir-btn"
+              type="button"
+              aria-label="Reverse sort order"
+            ></button>
+          </div>
           <div class="view-toggle" aria-label="Switch view">
             <button
               class="view-toggle-btn active"
@@ -163,6 +173,7 @@
     </main>
 
     <script src="nav-config.js"></script>
+    <script src="ossm.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

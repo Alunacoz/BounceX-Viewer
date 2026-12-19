@@ -1,3 +1,4 @@
 videos/*
 playlists/*
 venv/
+/scripts/__pycache__

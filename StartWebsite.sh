@@ -98,8 +98,6 @@ fi
 
 source ./venv/bin/activate
 
-python3 scripts/bump-sw.py
-
 HTTP_PORT=$(python3 -c "import json; print(json.load(open('config.json'))['httpPort'])")
 MANAGER_PORT=$(python3 -c "import json; print(json.load(open('config.json'))['managerPort'])")
 

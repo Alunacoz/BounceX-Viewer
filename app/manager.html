@@ -1787,6 +1787,169 @@
         animation: spin 0.7s linear infinite;
         flex-shrink: 0;
       }
+
+      /* ── Prune / delete-mode buttons ── */
+      .prune-btn,
+      .delete-mode-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        letter-spacing: 0.04em;
+        background: none;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        color: var(--text3);
+        cursor: pointer;
+        padding: 0.3rem 0.7rem;
+        transition: color 0.15s, border-color 0.15s, background 0.15s;
+      }
+      .prune-btn:hover {
+        color: var(--accent);
+        border-color: var(--accent);
+      }
+      .delete-mode-btn:hover,
+      .delete-mode-btn.active {
+        color: var(--red);
+        border-color: rgba(232, 85, 85, 0.5);
+        background: rgba(232, 85, 85, 0.08);
+      }
+
+      /* Selection checkbox: only visible in delete mode */
+      .item-select {
+        display: none;
+        align-items: center;
+        justify-content: center;
+        width: 18px;
+        height: 18px;
+        flex-shrink: 0;
+        border: 1.5px solid var(--border2);
+        border-radius: 4px;
+        color: transparent;
+        transition: background 0.1s, border-color 0.1s, color 0.1s;
+      }
+      .select-mode .item-select {
+        display: flex;
+      }
+      .select-mode .item-drag-handle,
+      .select-mode .item-delete-btn {
+        display: none;
+      }
+      .content-item.selected {
+        border-color: rgba(232, 85, 85, 0.55);
+        background: rgba(232, 85, 85, 0.07);
+      }
+      .content-item.selected .item-select {
+        background: var(--red);
+        border-color: var(--red);
+        color: #fff;
+      }
+      .select-mode .content-item {
+        user-select: none;
+      }
+
+      /* Floating bar shown in delete mode */
+      #deleteBar {
+        position: fixed;
+        bottom: 1.5rem;
+        left: 50%;
+        transform: translateX(-50%) translateY(16px);
+        z-index: 1500;
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        background: var(--surface);
+        border: 1px solid var(--border2);
+        border-radius: var(--radius-lg);
+        padding: 0.6rem 0.9rem;
+        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.55);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.2s, transform 0.2s;
+        font-family: var(--mono);
+        font-size: 0.74rem;
+        color: var(--text2);
+      }
+      #deleteBar.visible {
+        opacity: 1;
+        pointer-events: all;
+        transform: translateX(-50%) translateY(0);
+      }
+      #deleteBar button {
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        background: none;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        color: var(--text2);
+        cursor: pointer;
+        padding: 0.3rem 0.65rem;
+        transition: color 0.15s, border-color 0.15s;
+      }
+      #deleteBar button:hover {
+        color: var(--text);
+        border-color: var(--border2);
+      }
+      #deleteBar .bar-danger {
+        background: var(--red);
+        border-color: var(--red);
+        color: #fff;
+      }
+      #deleteBar .bar-danger:hover {
+        color: #fff;
+        opacity: 0.88;
+      }
+      #deleteBar .bar-danger:disabled {
+        opacity: 0.35;
+        cursor: not-allowed;
+      }
+
+      /* Prune dialog */
+      #pruneOverlay {
+        position: fixed;
+        inset: 0;
+        z-index: 1002;
+        background: rgba(10, 11, 15, 0.8);
+        backdrop-filter: blur(6px);
+        display: none;
+        align-items: center;
+        justify-content: center;
+      }
+      #pruneOverlay.active {
+        display: flex;
+      }
+      .prune-opt {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.55rem;
+        font-family: var(--mono);
+        font-size: 0.78rem;
+        color: var(--text2);
+        cursor: pointer;
+        line-height: 1.5;
+      }
+      .prune-opt input {
+        margin-top: 0.2rem;
+        accent-color: var(--accent);
+      }
+      .prune-opt small {
+        display: block;
+        color: var(--text3);
+        font-size: 0.68rem;
+      }
+      .prune-result {
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        color: var(--text2);
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 0.6rem 0.75rem;
+        max-height: 160px;
+        overflow-y: auto;
+        line-height: 1.6;
+      }
     </style>
   </head>
   <body>
@@ -1870,6 +2033,55 @@
         </div>
       </div>
     </div>
+    <!-- Prune dialog -->
+    <div id="pruneOverlay">
+      <div class="confirm-box">
+        <div class="confirm-title">Prune library</div>
+        <div class="confirm-body">
+          Remove videos with major problems from the manifest.
+        </div>
+        <label class="prune-opt">
+          <input type="checkbox" id="pruneFolderMissing" checked />
+          <span>
+            Video folder missing
+            <small>Entry points at a folder that no longer exists.</small>
+          </span>
+        </label>
+        <label class="prune-opt">
+          <input type="checkbox" id="pruneVideoMissing" />
+          <span>
+            Video file not found
+            <small>Folder exists but holds no video at all (mp4, m4v, webm, mkv or mov). The folder is deleted too.</small>
+          </span>
+        </label>
+        <label class="prune-opt">
+          <input type="checkbox" id="pruneBxMissing" />
+          <span>
+            Missing .bx file(s)
+            <small>Folder exists but its .bx path file is missing or unset. The folder is deleted too.</small>
+          </span>
+        </label>
+        <div class="prune-result" id="pruneResult">Checking…</div>
+        <div class="confirm-warning" id="pruneWarning" style="display: none">
+          Folders with a missing video or missing .bx files will be permanently
+          deleted. This cannot be undone.
+        </div>
+        <div class="confirm-actions">
+          <button class="confirm-cancel-btn" onclick="closePrune()">Cancel</button>
+          <button class="confirm-delete-btn" id="pruneGoBtn" onclick="executePrune()">Prune</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Delete-mode action bar -->
+    <div id="deleteBar">
+      <span id="deleteBarCount">0 selected</span>
+      <button onclick="selectAllVisible(true)">Select all</button>
+      <button onclick="selectAllVisible(false)">None</button>
+      <button class="bar-danger" id="deleteBarGo" onclick="confirmDeleteSelected()" disabled>Delete selected</button>
+      <button onclick="toggleDeleteMode(false)">Done</button>
+    </div>
+
     <div id="toast">
       <div class="toast-title" id="toastTitle"></div>
       <div id="toastBody"></div>
@@ -2042,6 +2254,19 @@
               <line x1="5" y1="12" x2="19" y2="12" />
             </svg>
             Import .zip
+          </button>
+          <button class="prune-btn" onclick="openPrune()" title="Remove broken videos from the library">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/>
+              <path d="M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14"/>
+            </svg>
+            Prune…
+          </button>
+          <button class="delete-mode-btn" id="deleteModeBtn" onclick="toggleDeleteMode()" title="Select several items to delete at once">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>
+            </svg>
+            Delete mode
           </button>
           <button class="refresh-btn" onclick="loadAll()">
             <svg
@@ -2459,6 +2684,7 @@
       </div>
     </div>
 
+    <script src="ossm.js"></script>
     <script>
       let API = ''       // manager server base URL
       let SITE_URL = ''  // main HTTP server base URL (for thumbnails/videos)
@@ -2677,10 +2903,16 @@
 
       document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
+          // Escape closes an open dialog first; only a bare Escape leaves delete mode
+          const dialogOpen = !!document.querySelector(
+            '#confirmOverlay.active, #pruneOverlay.active, #metaPanel.active, #createPlaylistOverlay.active, #createExportOverlay.active, #createPkgOverlay.active',
+          )
           closeConfirm()
           closeMeta()
           closeCreatePlaylist()
           closeCreateExport()
+          closePrune()
+          if (_deleteMode && !dialogOpen) toggleDeleteMode(false)
         }
       })
 
@@ -2705,6 +2937,7 @@
 
       async function executeDelete() {
         if (!_pendingDelete) return
+        if (_pendingDelete.ids) return executeDeleteMany()
         const { type, id } = _pendingDelete
         closeConfirm()
 
@@ -2743,6 +2976,247 @@
             closeConfirm()
         })
 
+      // ── Delete mode (multi-select) ────────────────────────────────────────
+      let _deleteMode = false
+      let _videoData = []
+      const _selected = { video: new Set(), playlist: new Set() }
+      const _lastClicked = { video: null, playlist: null }
+
+      const activeType = () =>
+        document.getElementById('panelPlaylists').classList.contains('active')
+          ? 'playlist'
+          : 'video'
+      const listEl = (type) =>
+        document.getElementById(type === 'video' ? 'videoList' : 'playlistList')
+
+      function addSelectBox(el, type) {
+        el.insertAdjacentHTML(
+          'afterbegin',
+          '<span class="item-select"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5"><polyline points="20 6 9 17 4 12"/></svg></span>',
+        )
+        if (_selected[type].has(el.dataset.id)) el.classList.add('selected')
+      }
+
+      /** Drop selections whose items no longer exist (after a reload). */
+      function pruneSelection(type, existingIds) {
+        const keep = new Set(existingIds)
+        for (const id of [..._selected[type]])
+          if (!keep.has(id)) _selected[type].delete(id)
+        updateDeleteBar()
+      }
+
+      function visibleItems(type) {
+        return [...listEl(type).querySelectorAll('.content-item')].filter(
+          (i) => !i.classList.contains('list-item-hidden'),
+        )
+      }
+
+      function setItemSelected(el, type, on) {
+        el.classList.toggle('selected', on)
+        if (on) _selected[type].add(el.dataset.id)
+        else _selected[type].delete(el.dataset.id)
+      }
+
+      function onItemSelectClick(el, type, e) {
+        const items = visibleItems(type)
+        const idx = items.indexOf(el)
+        const on = !_selected[type].has(el.dataset.id)
+        if (e.shiftKey && _lastClicked[type] != null) {
+          // Shift-click: apply the same state to the whole range
+          const a = Math.min(idx, _lastClicked[type])
+          const b = Math.max(idx, _lastClicked[type])
+          for (let i = a; i <= b; i++) setItemSelected(items[i], type, on)
+        } else {
+          setItemSelected(el, type, on)
+        }
+        _lastClicked[type] = idx
+        updateDeleteBar()
+      }
+
+      function selectAllVisible(on) {
+        const type = activeType()
+        visibleItems(type).forEach((i) => setItemSelected(i, type, on))
+        updateDeleteBar()
+      }
+
+      function updateDeleteBar() {
+        const type = activeType()
+        const n = _selected[type].size
+        document.getElementById('deleteBarCount').textContent =
+          `${n} ${type}${n !== 1 ? 's' : ''} selected`
+        document.getElementById('deleteBarGo').disabled = n === 0
+        document
+          .getElementById('deleteBar')
+          .classList.toggle('visible', _deleteMode)
+      }
+
+      function toggleDeleteMode(force) {
+        _deleteMode = typeof force === 'boolean' ? force : !_deleteMode
+        document.getElementById('deleteModeBtn').classList.toggle('active', _deleteMode)
+        ;['videoList', 'playlistList'].forEach((id) =>
+          document.getElementById(id).classList.toggle('select-mode', _deleteMode),
+        )
+        if (!_deleteMode) {
+          _selected.video.clear()
+          _selected.playlist.clear()
+          document
+            .querySelectorAll('.content-item.selected')
+            .forEach((i) => i.classList.remove('selected'))
+        }
+        updateDeleteBar()
+      }
+
+      function confirmDeleteSelected() {
+        const type = activeType()
+        const ids = [..._selected[type]]
+        if (!ids.length) return
+        _pendingDelete = { type, ids }
+        const label = type === 'video' ? 'video' : 'playlist'
+        document.getElementById('confirmTitle').textContent =
+          `Delete ${ids.length} ${label}${ids.length !== 1 ? 's' : ''}?`
+        const shown = ids.slice(0, 8).map((i) => `<strong>${esc(i)}</strong>`)
+        const more = ids.length > 8 ? `, and ${ids.length - 8} more` : ''
+        document.getElementById('confirmBody').innerHTML =
+          `These folders and all their contents will be removed from your project: ${shown.join(', ')}${more}.`
+        document.getElementById('confirmDeleteBtn').onclick = executeDelete
+        document.getElementById('confirmOverlay').classList.add('active')
+      }
+
+      async function executeDeleteMany() {
+        const { type, ids } = _pendingDelete
+        closeConfirm()
+        const section = type === 'video' ? 'videos' : 'playlists'
+        try {
+          const res = await fetch(`${API}/manager-api/${section}/delete-many`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids }),
+            cache: 'no-store',
+          })
+          const result = await res.json()
+          if (result.error) {
+            showToast('error', 'Delete failed', result.error)
+            return
+          }
+          result.deleted.forEach((id) => _selected[type].delete(id))
+          const lines = [
+            {
+              count: result.deleted.length,
+              label: `${type}${result.deleted.length !== 1 ? 's' : ''} deleted`,
+              ids: result.deleted,
+            },
+          ]
+          if (result.failed.length)
+            lines.push({
+              count: result.failed.length,
+              label: 'failed',
+              ids: result.failed.map((f) => `${f.id} (${f.reason})`),
+              dim: true,
+            })
+          showToast(
+            result.failed.length ? 'error' : 'success',
+            'Delete finished',
+            lines,
+          )
+          if (type === 'video') await loadVideos()
+          else await loadPlaylists()
+          updateDeleteBar()
+        } catch (e) {
+          showToast('error', 'Delete failed', e.message)
+        }
+      }
+
+      // ── Prune ─────────────────────────────────────────────────────────────
+      let _pruneReq = 0
+
+      function openPrune() {
+        document.getElementById('pruneFolderMissing').checked = true
+        document.getElementById('pruneVideoMissing').checked = false
+        document.getElementById('pruneBxMissing').checked = false
+        document.getElementById('pruneOverlay').classList.add('active')
+        refreshPrunePreview()
+      }
+
+      function closePrune() {
+        document.getElementById('pruneOverlay').classList.remove('active')
+      }
+
+      function pruneOpts() {
+        return {
+          folderMissing: document.getElementById('pruneFolderMissing').checked,
+          videoMissing: document.getElementById('pruneVideoMissing').checked,
+          bxMissing: document.getElementById('pruneBxMissing').checked,
+        }
+      }
+
+      async function refreshPrunePreview() {
+        const req = ++_pruneReq
+        const opts = pruneOpts()
+        const out = document.getElementById('pruneResult')
+        const go = document.getElementById('pruneGoBtn')
+        document.getElementById('pruneWarning').style.display =
+          opts.bxMissing || opts.videoMissing ? '' : 'none'
+        if (!opts.folderMissing && !opts.videoMissing && !opts.bxMissing) {
+          out.textContent = 'Select at least one option.'
+          go.disabled = true
+          return
+        }
+        out.textContent = 'Checking…'
+        go.disabled = true
+        try {
+          const res = await fetch(`${API}/manager-api/videos/prune`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...opts, dryRun: true }),
+            cache: 'no-store',
+          })
+          const r = await res.json()
+          if (req !== _pruneReq) return
+          if (r.error) throw new Error(r.error)
+          if (!r.targets.length) {
+            out.textContent = 'Nothing to prune.'
+            return
+          }
+          out.innerHTML =
+            `<strong>${r.targets.length}</strong> video${r.targets.length !== 1 ? 's' : ''} will be removed:<br>` +
+            r.targets.map((t) => `${esc(t.id)} <span style="opacity:.6">— ${esc(t.reason)}</span>`).join('<br>')
+          go.disabled = false
+        } catch (e) {
+          if (req === _pruneReq) out.textContent = `Error: ${e.message}`
+        }
+      }
+
+      document.getElementById('pruneFolderMissing').addEventListener('change', refreshPrunePreview)
+      document.getElementById('pruneVideoMissing').addEventListener('change', refreshPrunePreview)
+      document.getElementById('pruneBxMissing').addEventListener('change', refreshPrunePreview)
+      document.getElementById('pruneOverlay').addEventListener('click', (e) => {
+        if (e.target === document.getElementById('pruneOverlay')) closePrune()
+      })
+
+      async function executePrune() {
+        const opts = pruneOpts()
+        closePrune()
+        try {
+          const res = await fetch(`${API}/manager-api/videos/prune`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(opts),
+            cache: 'no-store',
+          })
+          const r = await res.json()
+          if (r.error) throw new Error(r.error)
+          const lines = [
+            { count: r.pruned.length, label: `video${r.pruned.length !== 1 ? 's' : ''} pruned`, ids: r.pruned },
+          ]
+          if (r.failed.length)
+            lines.push({ count: r.failed.length, label: 'failed', ids: r.failed.map((f) => `${f.id} (${f.reason})`), dim: true })
+          showToast(r.failed.length ? 'error' : 'success', 'Prune finished', lines)
+          await loadVideos()
+        } catch (e) {
+          showToast('error', 'Prune failed', e.message)
+        }
+      }
+
       // ── Tab switching ────────────────────────────────────────────────────
       function setTab(tab) {
         document
@@ -2760,6 +3234,7 @@
           // Re-apply any active search to the newly visible list
           const q = document.getElementById('managerSearch')?.value || ''
           if (q) filterManagerList(q)
+          updateDeleteBar()
       }
 
       function filterManagerList(query) {
@@ -2774,6 +3249,7 @@
               item.classList.toggle('list-item-hidden', !match)
             })
           })
+          updateDeleteBar()
       }
 
       function clearManagerSearch() {
@@ -2785,7 +3261,19 @@
       }
 
       // ── Load ─────────────────────────────────────────────────────────────
+      // Last library version the lists were built from (manager bumps it on every write)
+      let _mgrVersion = null
+      async function fetchMgrVersion() {
+        try {
+          const r = await fetch(`${API}/manager-api/version`, { cache: 'no-store' })
+          return (await r.json()).version
+        } catch {
+          return null
+        }
+      }
+
       async function loadAll(newVideoIds = [], newPlaylistIds = []) {
+        _mgrVersion = await fetchMgrVersion()
         showLoading('videoList')
         showLoading('playlistList')
         await Promise.all([
@@ -2807,6 +3295,8 @@
           if (!res.ok) throw new Error(`HTTP ${res.status}`)
           const data = await res.json()
           if (data.error) throw new Error(data.error)
+          _videoData = data
+          pruneSelection('video', data.map((v) => v._folder))
           document.getElementById('videoTabCount').textContent =
             `(${data.length})`
           el.innerHTML = ''
@@ -2835,6 +3325,7 @@
           if (!res.ok) throw new Error(`HTTP ${res.status}`)
           const data = await res.json()
           if (data.error) throw new Error(data.error)
+          pruneSelection('playlist', data.map((p) => p._id))
           document.getElementById('playlistTabCount').textContent =
             `(${data.length})`
           el.innerHTML = ''
@@ -3072,9 +3563,11 @@
           e.stopPropagation()
           confirmDelete('video', v._folder, v.title || v._folder)
         })
-        el.addEventListener('click', () =>
-          openEditVideo(v._folder, v.title || v._folder),
-        )
+        addSelectBox(el, 'video')
+        el.addEventListener('click', (e) => {
+          if (_deleteMode) return onItemSelectClick(el, 'video', e)
+          openEditVideo(v._folder, v.title || v._folder)
+        })
         return el
       }
 
@@ -3132,9 +3625,11 @@
           e.stopPropagation()
           confirmDelete('playlist', p._id, p.title || p._id)
         })
-        el.addEventListener('click', () =>
-          openEditPlaylist(p._id, p.title || p._id),
-        )
+        addSelectBox(el, 'playlist')
+        el.addEventListener('click', (e) => {
+          if (_deleteMode) return onItemSelectClick(el, 'playlist', e)
+          openEditPlaylist(p._id, p.title || p._id)
+        })
         return el
       }
 
@@ -3178,7 +3673,6 @@
           .replace(/"/g, '&quot;')
       }
 
-      loadAll()
 
       // ── Create / Edit Video ───────────────────────────────────────────────
       let _pkgVideoFile = null
@@ -4029,8 +4523,12 @@
       window.addEventListener('pageshow', (e) => {
         if (e.persisted) loadAll()
       })
-      document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) loadAll()
+      // Only rebuild the lists when the library actually changed while the tab
+      // was away; an unconditional reload threw away scroll position and state.
+      document.addEventListener('visibilitychange', async () => {
+        if (document.hidden) return
+        const v = await fetchMgrVersion()
+        if (v !== null && v !== _mgrVersion) loadAll()
       })
 
       // ── Prevent global drop overlay from firing inside playlist panel ────
