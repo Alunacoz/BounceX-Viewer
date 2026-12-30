@@ -14,6 +14,7 @@
  *
  * Extras:
  *   - scrubbing the progress bar halts the OSSM; it only re-syncs on release
+ *   - arrow-key seeking halts the OSSM; it re-syncs shortly after the last press
  *   - a "Syncing OSSM…" overlay shows while the rail homes to the ball position
  *   - swapping paths mid-playback (bx dropdown, playlist track) re-syncs + resumes
  *   - DH mode: every peak becomes a full-range stroke (min → max → min)
@@ -41,6 +42,7 @@
     dhStrokeMs: 500, // DH mode: time for each half-stroke (lower = faster, capped by max speed)
   }
   const RAMP_ACCEL = 60000 // Sauce app drops accel for 0.8 s after PLAY
+  const KEY_SEEK_GRACE_MS = 600 // arrow-key seeks: quiet time before re-syncing
 
   function getConfig() {
     try {
@@ -138,6 +140,7 @@
     tick: null,
     prepTimer: null,
     accelTimer: null,
+    graceTimer: null, // set while waiting for arrow-key seeking to settle
     btn: null,
     videoKey: null, // id of the video being played (per-video sync offset)
     videoOffsetMs: 0,
@@ -661,7 +664,7 @@
 
   function schedulePrepare(overlay) {
     clearTimeout(S.prepTimer)
-    if (!S.enabled || !S.video || S.idle) return
+    if (!S.enabled || !S.video || S.idle || S.graceTimer) return
     S.prepTimer = setTimeout(() => {
       if (
         S.enabled &&
@@ -693,7 +696,8 @@
       !S.mv.length ||
       S.scrubbing ||
       S.playing ||
-      S.holding
+      S.holding ||
+      S.graceTimer
     )
       return
     clearTimeout(S.prepTimer)
@@ -857,6 +861,37 @@
     document.addEventListener('mouseup', end)
     document.addEventListener('touchend', end)
     document.addEventListener('touchcancel', end)
+  }
+
+  /**
+   * Arrow-key seeking: keep the rail still until the presses stop, so skipping
+   * through a section does not move it. Each press restarts the grace period.
+   * The video keeps playing meanwhile.
+   */
+  function wireKeySeek() {
+    const onKey = (e) => {
+      if (e.code !== 'ArrowLeft' && e.code !== 'ArrowRight') return
+      // Same exclusions as the player's own arrow-key handler
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return
+      if (e.target.closest && e.target.closest('.player-menu')) return
+      if (!S.enabled) return
+      // If we paused the video to sync, the user was playing: let it carry on
+      const resume = S.holding
+      clearTimeout(S.graceTimer)
+      S.graceTimer = setTimeout(endGrace, KEY_SEEK_GRACE_MS)
+      haltDevice()
+      if (resume) S.video.play().catch(() => {})
+    }
+    // Capture phase: must run before the player changes video.currentTime
+    document.addEventListener('keydown', onKey, true)
+  }
+
+  function endGrace() {
+    S.graceTimer = null
+    if (!S.enabled || S.scrubbing) return
+    if (S.video.seeking) return // the seeked/play events finish the job
+    if (S.video.paused) schedulePrepare(true)
+    else startPlay()
   }
 
   function setEnabled(on) {
@@ -1041,6 +1076,7 @@
 
       wireVideo(opts.video)
       wireScrub()
+      wireKeySeek()
       addOssmMenu()
       let on = getConfig().enabled
       try {
