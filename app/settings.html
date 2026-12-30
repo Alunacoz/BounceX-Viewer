@@ -4,6 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Settings — BounceX Viewer</title>
+    <link rel="manifest" href="manifest.webmanifest" />
+    <meta name="theme-color" content="#0a0b0f" />
+    <link rel="icon" type="image/png" sizes="48x48" href="icons/favicon-48.png" />
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="BounceX" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
@@ -358,14 +366,14 @@
                 </span>
                 <input type="number" id="ossmOffsetMs" class="settings-number" step="any" data-nudge="10" data-min="-5000" data-max="5000" />
               </label>
-              <label class="settings-row">
+              <label class="settings-row" id="ossmDhRow">
                 <span class="settings-label">
                   DH stroke time (ms, lower = faster)
                 </span>
                 <input type="number" id="ossmDhStrokeMs" class="settings-number" step="any" data-nudge="10" data-min="20" data-max="2000" />
               </label>
             </div>
-            <p class="settings-hint" style="margin-top: 0.75rem">
+            <p class="settings-hint" id="ossmDhHint" style="margin-top: 0.75rem">
               In DH mode the OSSM ignores the .bx waveform and does a full
               min → max → min stroke on every circle. Stroke speed is capped by
               Max speed, so raise Max speed or lower the stroke time to go
@@ -395,9 +403,6 @@
           </section>
 
           <div class="settings-actions">
-            <button type="submit" class="settings-btn settings-btn-primary">
-              Save
-            </button>
             <button
               type="button"
               id="resetBtn"
@@ -462,6 +467,7 @@
           s.autoplayDelaySecs,
         )
         loadOssm()
+        updateDhVisibility()
       }
 
       function rgbaToHex(rgba) {
@@ -510,8 +516,9 @@
           })
         })
 
-      form.addEventListener('submit', (e) => {
-        e.preventDefault()
+      // No Save button: every change is written as soon as it is made.
+      form.addEventListener('submit', (e) => e.preventDefault())
+      form.addEventListener('change', () => {
         setSettings({
           pathColor: document.getElementById('pathColor').value,
           ballColor: document.getElementById('ballColor').value,
@@ -571,12 +578,21 @@
         ossmDhStrokeMs: 'dhStrokeMs',
       }
 
+      /** The DH stroke time only matters while DH mode is on. */
+      function updateDhVisibility() {
+        const on = document.getElementById('dhMode').checked
+        document.getElementById('ossmDhRow').hidden = !on
+        document.getElementById('ossmDhHint').hidden = !on
+      }
+      document.getElementById('dhMode').addEventListener('change', updateDhVisibility)
+
       function setField(id, value) {
         const el = document.getElementById(id)
         if (!el) return
         if (el.type === 'checkbox') el.checked = !!value
         else el.value = String(value)
         // keep the live value labels next to sliders in sync
+        if (id === 'dhMode') updateDhVisibility()
         if (id === 'defaultZoom') defaultZoomValue.textContent = value
         if (id === 'defaultPathSpeed')
           defaultPathSpeedValue.textContent = value + '×'
@@ -636,6 +652,7 @@
                 ? onGrid ? v + step : Math.ceil(v / step) * step
                 : onGrid ? v - step : Math.floor(v / step) * step
             inp.value = String(Math.min(hi, Math.max(lo, n)))
+            inp.dispatchEvent(new Event('change', { bubbles: true }))
           })
           return b
         }

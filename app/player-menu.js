@@ -54,6 +54,9 @@
 
   function refresh() {
     painters.forEach((p) => p())
+    sections.forEach((body) => {
+      body.parentNode.hidden = [...body.children].every((c) => c.hidden)
+    })
     refreshHooks.forEach((h) => {
       try {
         h()
@@ -103,6 +106,7 @@
     const paint = () => {
       const on = !!opts.get()
       row.classList.toggle('on', on)
+      row.hidden = opts.visible ? !opts.visible() : false
       row.setAttribute('aria-checked', String(on))
     }
     const flip = () => {
@@ -191,6 +195,8 @@
         section: 'Display',
         order: 10,
         label: 'Flip Y axis',
+        // DH mode draws circles, not a waveform, so flipping is meaningless
+        visible: () => !(typeof getSettings === 'function' && getSettings().dhMode === true),
         get: () => flip.classList.contains('active'),
         set: () => flip.click(),
       })

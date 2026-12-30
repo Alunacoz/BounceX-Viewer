@@ -437,6 +437,7 @@ function buildControlsHTML({
   return `
       <div class="player-controls">
         <div class="progress-bar-wrap" id="progressWrap">
+          <canvas class="progress-graph" id="progressGraph"></canvas>
           <div class="progress-bar-fill" id="progressFill"></div>
           <div class="progress-bar-thumb" id="progressThumb"></div>
         </div>
@@ -540,6 +541,33 @@ function buildControlsHTML({
 //   resetSmoothTime()              reset smooth-time to 0 (playlist: each track)
 //   resizeCanvas()                 force a canvas resize (playlist: after loadTrack)
 //   setOffset(secs)                update path start offset in seconds
+
+/** Per-bin intensity 0..1: path travel per bin (or DH hits per bin if `peaks` given). */
+function intensityBins(path, fps, offsetSecs, durSecs, n, peaks) {
+  const acc = new Float32Array(n)
+  if (!path || !(durSecs > 0)) return acc
+  const bin = (f) => Math.floor(((f / fps + offsetSecs) / durSecs) * n)
+  if (peaks) {
+    peaks.forEach((f) => {
+      const b = bin(f)
+      if (b >= 0 && b < n) acc[b]++
+    })
+  } else {
+    for (let f = 1; f < path.length; f++) {
+      if (path[f] < 0 || path[f - 1] < 0) continue
+      const b = bin(f)
+      if (b >= 0 && b < n) acc[b] += Math.abs(path[f] - path[f - 1])
+    }
+  }
+  const sorted = [...acc].sort((a, b) => a - b)
+  const ref = sorted[Math.floor(n * 0.95)] || sorted[n - 1] || 1 // robust max
+  const out = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const s = (acc[i - 1] ?? acc[i]) + 2 * acc[i] + (acc[i + 1] ?? acc[i])
+    out[i] = Math.min(1, s / 4 / ref)
+  }
+  return out
+}
 
 function createPlayerEngine(opts) {
   const {
@@ -1207,16 +1235,81 @@ function createPlayerEngine(opts) {
   }
 
   // ── Progress bar scrubbing ──────────────────────────────────────────────────
+  // ── Intensity graph above the seek bar (hover / scrub) ──────────────────────
+  const progressGraph = document.getElementById('progressGraph')
+  let hoverFrac = null
+  let graphQueued = false
+  function queueGraph() {
+    if (graphQueued) return
+    graphQueued = true
+    requestAnimationFrame(() => {
+      graphQueued = false
+      drawGraph()
+    })
+  }
+  function drawGraph() {
+    if (!progressGraph || !activePath) return
+    const w = progressGraph.clientWidth
+    const h = progressGraph.clientHeight
+    const dpr = window.devicePixelRatio || 1
+    if (!w || !h) return
+    if (progressGraph.width !== Math.round(w * dpr)) {
+      progressGraph.width = Math.round(w * dpr)
+      progressGraph.height = Math.round(h * dpr)
+    }
+    const g = progressGraph.getContext('2d')
+    g.setTransform(dpr, 0, 0, dpr, 0, 0)
+    g.clearRect(0, 0, w, h)
+    const dur = video.duration > 0 ? video.duration : totalFrames / FPS
+    const n = Math.max(2, Math.min(200, Math.floor(w / 3)))
+    const v = intensityBins(activePath, FPS, offsetSecs, dur, n, userSettings.dhMode === true ? activePeaks : null)
+    g.beginPath()
+    g.moveTo(0, h)
+    for (let i = 0; i < n; i++) g.lineTo((i / (n - 1)) * w, h - 2 - v[i] * (h - 14))
+    g.lineTo(w, h)
+    g.closePath()
+    g.fillStyle = hexToRgba(COLORS.pathColor, 0.4) || 'rgba(240,180,41,0.4)'
+    g.fill()
+    if (hoverFrac != null) {
+      const x = hoverFrac * w
+      g.fillStyle = 'rgba(255,255,255,0.75)'
+      g.fillRect(x - 0.5, 0, 1, h)
+      const s = Math.floor(hoverFrac * dur)
+      const txt = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+      g.font = '11px JetBrains Mono, monospace'
+      const tw = g.measureText(txt).width
+      g.fillStyle = '#fff'
+      g.fillText(txt, Math.min(Math.max(x - tw / 2, 2), w - tw - 2), 11)
+    }
+  }
+  progressWrap.addEventListener('mousemove', (e) => {
+    const r = progressWrap.getBoundingClientRect()
+    hoverFrac = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
+    queueGraph()
+  })
+  progressWrap.addEventListener('mouseleave', () => {
+    if (!scrubbing) {
+      hoverFrac = null
+      queueGraph()
+    }
+  })
+  video.addEventListener('loadedmetadata', queueGraph)
+  video.addEventListener('durationchange', queueGraph)
+  new ResizeObserver(queueGraph).observe(progressWrap)
+
   function seekTo(clientX) {
     // Duration unknown (metadata not loaded yet): ignore instead of jumping to 0
     if (!Number.isFinite(video.duration) || video.duration <= 0) return
     const rect = progressWrap.getBoundingClientRect()
     const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
     video.currentTime = pct * (video.duration || 0)
+    hoverFrac = pct
+    queueGraph()
   }
 
   progressWrap.addEventListener('mousedown', (e) => {
     scrubbing = true
+    progressWrap.classList.add('scrubbing')
     seekTo(e.clientX)
   })
   document.addEventListener('mousemove', (e) => {
@@ -1224,6 +1317,9 @@ function createPlayerEngine(opts) {
   })
   const endScrub = () => {
     scrubbing = false
+    progressWrap.classList.remove('scrubbing')
+    hoverFrac = null
+    queueGraph()
     if (endAfterSeek && isAtEnd() && !video.seeking) settleAtEnd()
     else if (!isAtEnd()) endAfterSeek = false
   }
@@ -1233,6 +1329,7 @@ function createPlayerEngine(opts) {
     'touchstart',
     (e) => {
       scrubbing = true
+      progressWrap.classList.add('scrubbing')
       if (e.touches.length) seekTo(e.touches[0].clientX)
     },
     { passive: true },
@@ -1513,6 +1610,7 @@ function createPlayerEngine(opts) {
       activePath = path
       totalFrames = frames
       activeEffects = Array.isArray(effects) ? effects : []
+      queueGraph()
 
       // If peaks were explicitly provided, use them. Otherwise auto-derive from
       // the path by finding local extrema (bounce points where direction reverses).
@@ -1545,6 +1643,7 @@ function createPlayerEngine(opts) {
     /** Update the path start offset in seconds (0 = no offset). */
     setOffset(secs) {
       offsetSecs = Number.isFinite(secs) ? secs : 0
+      queueGraph()
     },
     /** Re-apply the "keep screen on" setting right now (menu toggle). */
     refreshWakeLock() {

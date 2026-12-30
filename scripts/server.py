@@ -24,6 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+
 ROOT    = Path(__file__).parent.parent.resolve()   # scripts/ → project root
 APP_DIR = ROOT / "app"
 
