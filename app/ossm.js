@@ -38,9 +38,7 @@
     invert: false, // motor direction (depth 1 = bottom)
     offsetMs: 0, // +ve = OSSM moves earlier than video
     homingSpeed: 1000, // steps/s, "syncing speed"
-    dhStrokeMs: 120, // DH mode: time for each half-stroke (lower = faster, capped by max speed)
-    strokePct: 100, // live player slider: % of the configured stroke range to use
-    speedPct: 100, // live player slider: % of the configured max speed to use
+    dhStrokeMs: 500, // DH mode: time for each half-stroke (lower = faster, capped by max speed)
   }
   const RAMP_ACCEL = 60000 // Sauce app drops accel for 0.8 s after PLAY
 
@@ -228,7 +226,7 @@
    * the speed; users tune it with "Max speed" / "DH stroke time".
    */
   function buildDhMoves(peaksMs) {
-    const stroke = clamp(getConfig().dhStrokeMs || 120, 20, 2000)
+    const stroke = clamp(getConfig().dhStrokeMs || 500, 20, 2000)
     const T = [...new Set(peaksMs)].sort((a, b) => a - b)
     const mv = [{ ms: 0, d: 0, ot: 0, oe: 0, a: 0 }]
     let last = 0
@@ -422,38 +420,36 @@
     updateBtn()
   }
 
-  /** Settings-page limits scaled by the player's live Stroke / Speed sliders. */
-  function effectiveLimits(c) {
-    const lo = clamp(c.rangeMin, 0, 100)
-    const hi = Math.max(lo, clamp(c.rangeMax, 0, 100))
-    const top = lo + ((hi - lo) * clamp(c.strokePct, 10, 100)) / 100
-    return {
-      speed: Math.max(100, Math.round((c.maxSpeed * clamp(c.speedPct, 10, 100)) / 100)),
-      rangeMinRaw: Math.round(lo * 100),
-      rangeMaxRaw: Math.round(top * 100),
-    }
-  }
-
   function sendInit() {
     const c = getConfig()
-    const e = effectiveLimits(c)
-    send(pU32(CMD.SET_SPEED_LIMIT, e.speed))
+    send(pU32(CMD.SET_SPEED_LIMIT, c.maxSpeed))
     send(pU32(CMD.SET_GLOBAL_ACCELERATION, c.maxAccel))
-    send(pRange(0, e.rangeMinRaw))
-    send(pRange(1, e.rangeMaxRaw))
+    send(pRange(0, Math.round(clamp(c.rangeMin, 0, 100) * 100)))
+    send(pRange(1, Math.round(clamp(c.rangeMax, 0, 100) * 100)))
     send(pU32(CMD.SET_HOMING_SPEED, c.homingSpeed))
   }
 
+  /** Player-menu edits: re-send the limits to a running device (debounced). */
   let liveTimer = null
-  /** Push the live sliders to the device (debounced). */
   function scheduleLive() {
     clearTimeout(liveTimer)
     liveTimer = setTimeout(() => {
-      if (!canSend() || !S.inited) return // applied by the next init instead
-      const e = effectiveLimits(getConfig())
-      send(pU32(CMD.SET_SPEED_LIMIT, e.speed))
-      send(pRange(1, e.rangeMaxRaw))
-    }, 120)
+      if (canSend() && S.inited) sendInit()
+    }, 150)
+  }
+
+  /** DH stroke time changed: rebuild the DH path and re-sync. */
+  let dhTimer = null
+  function scheduleDhRebuild() {
+    clearTimeout(dhTimer)
+    dhTimer = setTimeout(() => {
+      if (!useDh() || !S.dataRef) return
+      const wasPlaying = S.enabled && S.video && !S.video.paused
+      buildDhMoves(S.peaksMs)
+      haltDevice()
+      if (wasPlaying) startPlay()
+      else schedulePrepare(false)
+    }, 400)
   }
 
   // ── Per-video sync offset (the nudge buttons) ───────────────────────────────
@@ -923,6 +919,18 @@
       (g ? ` (Global offset ${g > 0 ? '+' : ''}${g} ms also applies.)` : '')
   }
 
+  // [config key, label, min, max, nudge step, only shown in DH mode]
+  const OSSM_FIELDS = [
+    ['rangeMin', 'Range min (%)', 0, 100, 5, false],
+    ['rangeMax', 'Range max (%)', 0, 100, 5, false],
+    ['maxSpeed', 'Max speed (steps/s)', 100, Infinity, 1000, false],
+    ['dhStrokeMs', 'DH stroke time (ms)', 20, 2000, 10, true],
+  ]
+  const snap = (v, step, dir) =>
+    dir > 0
+      ? v % step === 0 ? v + step : Math.ceil(v / step) * step
+      : v % step === 0 ? v - step : Math.floor(v / step) * step
+
   function addOssmMenu() {
     if (!window.PlayerMenu || UI.built) return
     UI.built = true
@@ -936,59 +944,67 @@
 
     const body = document.createElement('div')
     body.className = 'pm-ossm'
-    body.innerHTML =
-      '<div class="pm-status" id="ossmStatus"></div>' +
-      '<div class="pm-slider-row"><span class="pm-label">Stroke length</span>' +
-      '<input type="range" id="ossmStroke" min="10" max="100" step="5">' +
-      '<span class="pm-val" id="ossmStrokeVal"></span></div>' +
-      '<div class="pm-slider-row"><span class="pm-label">Max speed</span>' +
-      '<input type="range" id="ossmSpeed" min="10" max="100" step="5">' +
-      '<span class="pm-val" id="ossmSpeedVal"></span></div>' +
+    body.innerHTML = '<div class="pm-status" id="ossmStatus"></div>'
+    const fields = [] // {inp, key, row, dhOnly}
+    for (const [key, label, min, max, step, dhOnly] of OSSM_FIELDS) {
+      const row = document.createElement('div')
+      row.className = 'pm-offset-row'
+      row.innerHTML =
+        `<span class="pm-label">${label}</span><span class="pm-nudge">` +
+        '<button type="button">−</button>' +
+        '<input type="number" step="any" class="pm-input">' +
+        '<button type="button">+</button></span>'
+      const inp = row.querySelector('input')
+      const [dn, up] = row.querySelectorAll('button')
+      const commit = (raw) => {
+        const c = getConfig()
+        let v = parseFloat(raw)
+        if (Number.isNaN(v)) v = c[key]
+        v = clamp(v, min, max)
+        if (key === 'rangeMin') v = Math.min(v, c.rangeMax)
+        if (key === 'rangeMax') v = Math.max(v, c.rangeMin)
+        setConfig({ [key]: v })
+        inp.value = String(v)
+        if (key === 'dhStrokeMs') scheduleDhRebuild()
+        else scheduleLive()
+      }
+      inp.addEventListener('change', () => commit(inp.value))
+      dn.addEventListener('click', () => commit(snap(parseFloat(inp.value) || 0, step, -1)))
+      up.addEventListener('click', () => commit(snap(parseFloat(inp.value) || 0, step, 1)))
+      body.appendChild(row)
+      fields.push({ inp, key, row, dhOnly })
+    }
+
+    const off = document.createElement('div')
+    off.innerHTML =
       '<div class="pm-offset-row"><span class="pm-label">Sync offset</span>' +
       '<span class="pm-nudge"><button type="button" id="ossmOffMinus" title="OSSM later">−</button>' +
       '<span class="pm-val" id="ossmOffVal"></span>' +
       '<button type="button" id="ossmOffPlus" title="OSSM earlier">+</button></span>' +
       '<button type="button" class="pm-link" id="ossmOffReset">Reset</button></div>' +
       '<div class="pm-hint" id="ossmOffHint"></div>'
+    body.appendChild(off)
     window.PlayerMenu.addCustom('OSSM', body)
 
     UI.status = body.querySelector('#ossmStatus')
     UI.off = body.querySelector('#ossmOffVal')
     UI.offHint = body.querySelector('#ossmOffHint')
-    const stroke = body.querySelector('#ossmStroke')
-    const speed = body.querySelector('#ossmSpeed')
-    const strokeVal = body.querySelector('#ossmStrokeVal')
-    const speedVal = body.querySelector('#ossmSpeedVal')
-
-    const paintSliders = () => {
-      const c = getConfig()
-      stroke.value = String(c.strokePct)
-      speed.value = String(c.speedPct)
-      strokeVal.textContent = `${c.strokePct}%`
-      speedVal.textContent = `${c.speedPct}%`
-    }
-    stroke.addEventListener('input', () => {
-      setConfig({ strokePct: Number(stroke.value) })
-      strokeVal.textContent = `${stroke.value}%`
-      scheduleLive()
-    })
-    speed.addEventListener('input', () => {
-      setConfig({ speedPct: Number(speed.value) })
-      speedVal.textContent = `${speed.value}%`
-      scheduleLive()
-    })
     body.querySelector('#ossmOffMinus').addEventListener('click', () => nudgeOffset(-10))
     body.querySelector('#ossmOffPlus').addEventListener('click', () => nudgeOffset(10))
     body.querySelector('#ossmOffReset').addEventListener('click', resetVideoOffset)
 
-    window.PlayerMenu.onRefresh(() => {
-      paintSliders()
+    const paint = () => {
+      body.hidden = !S.enabled // all OSSM settings hide while OSSM is off
+      const c = getConfig()
+      for (const f of fields) {
+        if (document.activeElement !== f.inp) f.inp.value = String(c[f.key])
+        f.row.hidden = f.dhOnly && !useDh()
+      }
       updateOffsetUI()
       paintStatus()
-    })
-    paintSliders()
-    updateOffsetUI()
-    paintStatus()
+    }
+    window.PlayerMenu.onRefresh(paint)
+    paint()
   }
 
   // ── Hooks into player-core.js ──────────────────────────────────────────────
