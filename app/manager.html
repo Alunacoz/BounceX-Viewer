@@ -2149,6 +2149,7 @@
         </div>
         <nav class="header-nav" style="margin-left: auto">
           <a href="#" data-main-page="index.html">Browse</a>
+          <a href="#" data-main-page="ossm.html">OSSM</a>
           <a href="#" data-main-page="about.html">About</a>
           <a href="#" data-main-page="settings.html">Settings</a>
           <a href="/manager.html" class="active">
@@ -2361,6 +2362,15 @@
                 </div>
               </div>
             </div>
+          </div>
+
+          <!-- Frame picker: only while no thumbnail image was added by hand -->
+          <div id="framePicker" style="display:none">
+            <div class="pkg-section-title">Pick thumbnail from video</div>
+            <video id="frameVideo" muted playsinline preload="auto" style="width:100%;max-height:260px;background:#000"></video>
+            <input type="range" id="frameSeek" min="0" max="1000" value="0" style="width:100%" aria-label="Choose frame">
+            <button type="button" class="create-pkg-cancel-btn" id="frameUse">Use this frame</button>
+            <span class="pkg-drop-hint" id="frameMsg"></span>
           </div>
 
           <!-- BX Files (always visible; interactive in create mode, read-only in edit mode) -->
@@ -3899,6 +3909,7 @@
 
       // ── Drop zone helpers ─────────────────────────────────────────────────
       function setDropZoneEmpty(zoneId, labelId, hintId, filenameId, label, hint) {
+        queueMicrotask(updateFramePicker)
         const zone = document.getElementById(zoneId)
         zone.classList.remove('has-file')
         document.getElementById(labelId).style.display = ''
@@ -3911,6 +3922,7 @@
       }
 
       function setDropZoneFilled(zoneId, labelId, hintId, filenameId, filename, previewUrl = null) {
+        queueMicrotask(updateFramePicker)
         const zone = document.getElementById(zoneId)
         zone.classList.add('has-file')
         document.getElementById(labelId).style.display = 'none'
@@ -3930,6 +3942,57 @@
         // Remove any old injected background preview from the previous approach
         zone.querySelector('.pkg-drop-preview-img')?.remove()
       }
+
+      // ── Thumbnail frame picker ────────────────────────────────────────────
+      let _frameThumb = null // the File made by the picker, if any
+      let _frameSrcKey = null
+
+      function updateFramePicker() {
+        const video = document.getElementById('frameVideo')
+        const key = _pkgVideoFile
+          || (_pkgEditMode && _pkgExistingVideoFile
+            ? `${SITE_URL}/videos/${encodeURIComponent(_pkgEditId)}/${encodeURIComponent(_pkgExistingVideoFile)}`
+            : null)
+        const manual = document.getElementById('thumbDropZone').classList.contains('has-file')
+          && !(_frameThumb && _pkgThumbFile === _frameThumb)
+        const show = !!key && !manual
+        document.getElementById('framePicker').style.display = show ? '' : 'none'
+        const want = show ? key : null
+        if (want === _frameSrcKey) return
+        _frameSrcKey = want
+        if (video.src.startsWith('blob:')) URL.revokeObjectURL(video.src)
+        document.getElementById('frameSeek').value = 0
+        document.getElementById('frameMsg').textContent = ''
+        if (!want) return video.removeAttribute('src')
+        // The site runs on another port: CORS mode keeps the canvas readable
+        video.crossOrigin = 'anonymous'
+        video.src = typeof want === 'string' ? want : URL.createObjectURL(want)
+      }
+
+      document.getElementById('frameVideo').addEventListener('error', () => {
+        document.getElementById('frameMsg').textContent =
+          'Cannot preview this video. Restart the servers, or add an image instead.'
+      })
+      document.getElementById('frameSeek').addEventListener('input', (e) => {
+        const video = document.getElementById('frameVideo')
+        if (video.duration) video.currentTime = (e.target.value / 1000) * video.duration
+      })
+      document.getElementById('frameUse').addEventListener('click', () => {
+        const video = document.getElementById('frameVideo')
+        const msg = document.getElementById('frameMsg')
+        if (video.readyState < 2 || video.seeking) return (msg.textContent = 'Frame still loading, try again.')
+        const key = _frameSrcKey
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.min(640, video.videoWidth)
+        canvas.height = Math.round((canvas.width * video.videoHeight) / video.videoWidth)
+        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height)
+        canvas.toBlob((blob) => {
+          if (!blob || key !== _frameSrcKey) return
+          _frameThumb = new File([blob], 'thumb.jpg', { type: 'image/jpeg' })
+          setThumbFile(_frameThumb)
+          msg.textContent = 'Thumbnail set. Save to keep it.'
+        }, 'image/jpeg', 0.85)
+      })
 
       // ── Video file ────────────────────────────────────────────────────────
       document.getElementById('videoFileInput').addEventListener('change', (e) => {

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>OSSM — BounceX Viewer</title>
+<link rel="stylesheet" href="style.css" />
+<style>
+.oc{max-width:1000px;margin:0 auto;padding:1.5rem;display:grid;grid-template-columns:1fr 300px;gap:1.25rem}
+.oc-top{grid-column:1/-1;display:flex;gap:1rem;align-items:center;flex-wrap:wrap}
+.oc-top #status{flex:1;font-family:var(--mono);color:var(--text2)}
+.pads{display:flex;justify-content:center;gap:2rem;margin:1rem 0}
+.col{display:flex;flex-direction:column;align-items:center;gap:.5rem;font-family:var(--mono);font-size:.75rem;color:var(--text2)}
+.pad{position:relative;width:110px;height:340px;background:var(--bg);border:1px solid var(--border2);border-radius:var(--radius-lg);overflow:hidden;touch-action:none;cursor:ns-resize}
+.pad i,.pad b{position:absolute;left:0;right:0;bottom:0;pointer-events:none}
+.pad i{height:0;background:var(--accent-glow);border-top:4px solid var(--accent)}
+.pad b{border-top:2px dashed var(--teal)}
+.off .pad{opacity:.35;pointer-events:none}
+#curve{width:100%;height:140px}
+#link{align-self:center}
+.f{display:flex;justify-content:space-between;align-items:center;gap:.5rem;margin:.45rem 0;font-size:.85rem;color:var(--text2)}
+.oc .page-tabs{position:static;padding:0;margin-bottom:.75rem}
+@media(max-width:760px){.oc{grid-template-columns:1fr;padding:.75rem}.pad{height:300px}}
+</style>
+</head>
+<body data-ossm-control>
+<header class="site-header">
+  <a href="index.html" class="site-logo">Bounce <span>X</span></a>
+  <nav class="header-nav"><a href="index.html">Browse</a><a href="ossm.html" class="active">OSSM</a><a href="about.html">About</a><a href="settings.html">Settings</a><a href="manager.html" id="managerLink">Manager</a></nav>
+</header>
+<main class="oc">
+  <div class="oc-top settings-section"><span id="status">Connecting…</span></div>
+  <section class="settings-section">
+    <div class="page-tabs"><button class="page-tab active" data-mode="position">Position</button><button class="page-tab" data-mode="loop">Loop</button></div>
+    <div id="position" class="off">
+      <div class="pads"><div class="col"><div class="pad" id="posPad"><b></b><i></i></div><span id="posVal">0%</span></div></div>
+      <label class="f">Smoothing <input type="range" id="smooth" min="0" max="20" step="0.5"></label>
+    </div>
+    <div id="loop" class="off" hidden>
+      <canvas id="curve" width="600" height="140"></canvas>
+      <div class="pads">
+        <div class="col"><div class="pad" id="inPad"><b></b><i></i></div><span id="inVal"></span><select class="settings-select" id="inTrans" style="min-width:0"></select><select class="settings-select" id="inEase" style="min-width:0"></select></div>
+        <button type="button" id="link" class="ctrl-btn active" aria-pressed="true" title="In and Out locked together"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path id="shackle" d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
+        <div class="col"><div class="pad" id="outPad"><b></b><i></i></div><span id="outVal"></span><select class="settings-select" id="outTrans" style="min-width:0"></select><select class="settings-select" id="outEase" style="min-width:0"></select></div>
+      </div>
+            <div class="f" style="justify-content:center"><button type="button" class="settings-btn settings-btn-secondary" id="tap" style="padding:.8rem 2.5rem">Tap tempo</button><span id="bpm"></span></div>
+      <p class="settings-hint">Click or drag: higher is faster. Speed eases to the dashed line. Bottom stops at once.</p>
+    </div>
+  </section>
+  <aside class="settings-section" id="cfg"><h2 class="settings-section-title">OSSM settings</h2></aside>
+</main>
+<script src="nav-config.js"></script>
+<script src="player-core.js"></script>
+<script src="ossm.js"></script>
+<script src="ossm-control.js"></script>
+</body>
+</html>

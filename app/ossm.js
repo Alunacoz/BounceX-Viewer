@@ -425,8 +425,8 @@
 
   function sendInit() {
     const c = getConfig()
-    send(pU32(CMD.SET_SPEED_LIMIT, c.maxSpeed))
-    send(pU32(CMD.SET_GLOBAL_ACCELERATION, c.maxAccel))
+    send(pU32(CMD.SET_SPEED_LIMIT, Math.min(c.maxSpeed, 200000)))
+    send(pU32(CMD.SET_GLOBAL_ACCELERATION, Math.min(c.maxAccel, 2147483647)))
     send(pRange(0, Math.round(clamp(c.rangeMin, 0, 100) * 100)))
     send(pRange(1, Math.round(clamp(c.rangeMax, 0, 100) * 100)))
     send(pU32(CMD.SET_HOMING_SPEED, c.homingSpeed))
@@ -684,7 +684,7 @@
     S.clock = { ms: Math.max(0, ms), wall: performance.now() }
     clearTimeout(S.accelTimer)
     S.accelTimer = setTimeout(() => {
-      if (S.playing) send(pU32(CMD.SET_GLOBAL_ACCELERATION, getConfig().maxAccel))
+      if (S.playing) send(pU32(CMD.SET_GLOBAL_ACCELERATION, Math.min(getConfig().maxAccel, 2147483647)))
     }, 800)
   }
 
@@ -1127,8 +1127,8 @@
       return { ok: false, reason: 'Could not reach the OSSM relay.' }
     if (!(await waitFor(() => canSend(), 3000)))
       return { ok: false, reason: 'No OSSM connected to the relay.' }
-    send(pU32(CMD.SET_SPEED_LIMIT, c.maxSpeed))
-    send(pU32(CMD.SET_GLOBAL_ACCELERATION, c.maxAccel))
+    send(pU32(CMD.SET_SPEED_LIMIT, Math.min(c.maxSpeed, 200000)))
+    send(pU32(CMD.SET_GLOBAL_ACCELERATION, Math.min(c.maxAccel, 2147483647)))
     send(pRange(0, Math.round(clamp(c.rangeMin, 0, 100) * 100)))
     send(pRange(1, Math.round(clamp(c.rangeMax, 0, 100) * 100)))
     send(pU32(CMD.SET_HOMING_SPEED, c.homingSpeed))
@@ -1144,6 +1144,7 @@
   // Non-player pages: while OSSM is enabled, park the rail at its minimum.
   function bootIdle() {
     if (document.getElementById('playerLayout')) return
+    if (document.body.hasAttribute('data-ossm-control')) return // that page drives the rail
     let on = getConfig().enabled
     try {
       const ss = sessionStorage.getItem('bx_ossm_on')

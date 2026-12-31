@@ -51,6 +51,17 @@ def resolve(url_path: str) -> Path:
 
 class BxHandler(BaseHTTPRequestHandler):
 
+    def end_headers(self):
+        # Let the manager page (same host, other port) read video frames for
+        # thumbnails. Other hosts get no CORS access.
+        origin = self.headers.get("Origin") if self.headers else None
+        if origin and self.path.startswith("/videos/"):
+            host = urlparse("//" + self.headers.get("Host", "")).hostname
+            if urlparse(origin).hostname == host:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+        super().end_headers()
+
     def do_GET(self):
         self._serve(send_body=True)
 
