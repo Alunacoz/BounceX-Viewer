@@ -330,6 +330,7 @@
               in this browser only. Use the ± buttons to jump to the next
               higher/lower round value, or type any value you like.
             </p>
+            <p><a href="sync.html" class="settings-btn settings-btn-secondary" style="display:inline-block;text-decoration:none;margin-bottom:.75rem">Calibrate sync with metronome…</a></p>
             <div class="settings-checkboxes">
               <label class="settings-check">
                 <input type="checkbox" id="ossmEnabled" />
@@ -730,6 +731,8 @@
         })
 
       loadSettings()
+      // Back button may restore an old form: re-read so Save keeps the new offset
+      window.addEventListener('pageshow', (e) => e.persisted && loadSettings())
     </script>
   </body>
 </html>
