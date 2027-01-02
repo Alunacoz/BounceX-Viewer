@@ -146,6 +146,14 @@
     videoOffsetMs: 0,
     scrubbing: false, // user is dragging the progress bar
     holding: false, // startPlay is holding the video while syncing
+    handoff: null, // {depth}: switching videos, blend from here instead of homing
+    endDepth: null, // where the rail stopped when the video ended
+    base: null, // the path's own moves while S.mv holds a longer device stream
+    shift: 0, // device time minus path time
+    upNext: null, // next video's path, already appended to S.mv
+    crossing: false, // between two videos, device still running
+    adopted: false,
+    crossTimer: null,
     inflight: null, // {ms, g, promise} of the prepare() currently running
     overlay: null,
     syncCount: 0,
@@ -257,6 +265,10 @@
 
   function setPath(markerData, peaks, path) {
     if (markerData === S.dataRef) return // same path (e.g. rebuilt after metadata load)
+    if (S.crossing) {
+      if (!markerData) return // blank placeholder while the next path loads
+      if (S.upNext && markerData === S.upNext.data) return adoptNext()
+    }
     const wasPlaying =
       S.enabled && S.video && !S.video.paused && !S.selfPause && !S.scrubbing
     S.dataRef = markerData || null
@@ -425,8 +437,8 @@
 
   function sendInit() {
     const c = getConfig()
-    send(pU32(CMD.SET_SPEED_LIMIT, c.maxSpeed))
-    send(pU32(CMD.SET_GLOBAL_ACCELERATION, c.maxAccel))
+    send(pU32(CMD.SET_SPEED_LIMIT, Math.min(c.maxSpeed, 200000)))
+    send(pU32(CMD.SET_GLOBAL_ACCELERATION, Math.min(c.maxAccel, 2147483647)))
     send(pRange(0, Math.round(clamp(c.rangeMin, 0, 100) * 100)))
     send(pRange(1, Math.round(clamp(c.rangeMax, 0, 100) * 100)))
     send(pU32(CMD.SET_HOMING_SPEED, c.homingSpeed))
@@ -485,7 +497,7 @@
   function resyncAfterOffsetChange() {
     if (!S.enabled || !S.video) return
     if (S.playing && !S.stalled && !S.waitStart && canSend()) {
-      const t = Math.max(0, pathMs())
+      const t = Math.max(0, pathMs() + S.shift)
       send(pPlay(Math.round(t)))
       S.clock = { ms: t, wall: performance.now() }
     } else {
@@ -582,6 +594,14 @@
   }
 
   function haltDevice() {
+    if (S.base) {
+      S.mv = S.base
+      S.base = null
+    }
+    S.shift = 0
+    S.upNext = null
+    S.crossing = false
+    clearTimeout(S.crossTimer)
     S.gen++
     S.clock = null
     S.playing = false
@@ -629,6 +649,7 @@
    * `overlay` shows the "Syncing OSSM…" overlay while it runs.
    */
   function prepare(ms, overlay) {
+    S.handoff = null // homing: nothing left to blend from
     const target = Math.max(0, ms)
     const g = ++S.gen
     stopTick()
@@ -684,7 +705,7 @@
     S.clock = { ms: Math.max(0, ms), wall: performance.now() }
     clearTimeout(S.accelTimer)
     S.accelTimer = setTimeout(() => {
-      if (S.playing) send(pU32(CMD.SET_GLOBAL_ACCELERATION, getConfig().maxAccel))
+      if (S.playing) send(pU32(CMD.SET_GLOBAL_ACCELERATION, Math.min(getConfig().maxAccel, 2147483647)))
     }, 800)
   }
 
@@ -701,6 +722,11 @@
     )
       return
     clearTimeout(S.prepTimer)
+    if (S.handoff) {
+      if (S.video.readyState < 3) return // the 'playing' event retries
+      playBlended(S.handoff.depth)
+      return
+    }
     const tt = Math.max(0, pathMs())
     const near = (m) => Math.abs(m - tt) <= 150
     if (!(S.prepared && near(S.prepared.ms))) {
@@ -738,6 +764,135 @@
     startTick()
   }
 
+  /** Call just before switching videos, while the old path is still loaded. */
+  function handoff() {
+    if (!S.enabled || !S.video || !canSend() || S.crossing) return
+    if (S.playing && S.mk.length) S.handoff = { depth: depthAt(pathMs()) }
+    else if (S.video.ended && S.endDepth !== null) S.handoff = { depth: S.endDepth }
+  }
+
+  /**
+   * After a manual switch: start the new path without homing, joining it with
+   * one eased move from depth `from`.
+   */
+  function playBlended(from) {
+    S.handoff = null
+    const t0 = Math.max(0, Math.round(pathMs()))
+    const len = Math.round(300 + 700 * Math.abs(from - depthAt(t0 + 300)))
+    S.gen++
+    S.base = S.mv
+    S.mv = [
+      { ms: t0, d: from, ot: 0, oe: 0, a: 0 },
+      { ms: t0 + len, d: depthAt(t0 + len), ot: TRANS_MAP[1], oe: 2, a: 0 },
+      ...S.base.filter((m) => m.ms > t0 + len),
+    ]
+    send(pCmd(CMD.PAUSE))
+    send(pCmd(CMD.RESET))
+    let k = 0
+    for (; k <= LOOKAHEAD && k < S.mv.length; k++) send(movePkt(S.mv[k]))
+    S.next = k
+    S.playing = true
+    // No low-acceleration ramp: changing it makes the firmware stop the motor
+    send(pU32(CMD.SET_GLOBAL_ACCELERATION, Math.min(getConfig().maxAccel, 2147483647)))
+    send(pPlay(t0))
+    S.clock = { ms: t0, wall: performance.now() }
+    startTick()
+  }
+
+  // ── Seamless auto-advance ────────────────────────────────────────────────
+  // The next video's moves are appended to the running timeline, so the device
+  // never pauses or resets. "Device time" = the new path's time + S.shift.
+
+  /** Build another path's markers and moves without touching the current ones. */
+  function compilePath(data, peaks) {
+    const { mk, mv } = S
+    let pk = Array.isArray(peaks) && peaks.length ? peaks : null
+    if (!pk) {
+      const frames = Math.max(...Object.keys(data).map(Number)) + 1
+      pk = derivePeaks(buildPath(data, frames))
+    }
+    const peaksMs = pk.map((f) => Math.round((f / 60) * 1000))
+    if (useDh()) buildDhMoves(peaksMs)
+    else buildMoves(data)
+    const out = { mk: S.mk, mv: S.mv, peaksMs }
+    S.mk = mk
+    S.mv = mv
+    return out
+  }
+
+  function depthIn(mk, ms) {
+    const current = S.mk
+    S.mk = mk
+    const d = depthAt(ms)
+    S.mk = current
+    return d
+  }
+
+  function dropNext() {
+    if (!S.upNext) return
+    S.mv = S.mv.slice(0, S.upNext.at)
+    S.next = Math.min(S.next, S.mv.length)
+    S.upNext = null
+  }
+
+  /**
+   * `next` = {data, peaks, offsetSecs, key} of the video that will start the
+   * moment this one ends, or null if none will. Safe to call repeatedly.
+   */
+  function queueNext(next) {
+    if (S.crossing) return
+    if (!next) return dropNext()
+    if (!S.enabled || !S.playing || S.waitStart || !S.mk.length) return
+    if (S.upNext && S.upNext.data === next.data) return
+    if (!Number.isFinite(S.video.duration)) return
+    dropNext()
+    const global = getConfig().offsetMs
+    const curLead = global + S.videoOffsetMs - S.getOffsetSecs() * 1000
+    const nextLead = global + (Number(readOffsets()[next.key]) || 0) - next.offsetSecs * 1000
+    const end = Math.round(S.video.duration * 1000 + curLead + S.shift)
+    const path = compilePath(next.data, next.peaks)
+    const shift = Math.round(end - nextLead)
+    const endDepth = depthAt(end - S.shift)
+    const start = Math.max(0, Math.round(nextLead))
+    const gap = Math.abs(depthIn(path.mk, start) - endDepth)
+
+    if (!S.base) S.base = S.mv
+    S.mv = S.mv.filter((m) => m.ms < end)
+    const at = S.mv.length
+    S.next = Math.min(S.next, at)
+    S.mv.push({ ms: end, d: endDepth, ot: 0, oe: 0, a: 0 })
+    let from = start
+    if (gap > 0.02) {
+      // Paths don't meet: one eased move onto the next one
+      from = start + Math.round(300 + 700 * gap)
+      S.mv.push({ ms: from + shift, d: depthIn(path.mk, from), ot: TRANS_MAP[1], oe: 2, a: 0 })
+    }
+    for (const m of path.mv)
+      if (m.ms > from && m.ms + shift > end) S.mv.push({ ...m, ms: m.ms + shift })
+    S.upNext = { ...path, data: next.data, shift, at }
+  }
+
+  /** The new path has loaded: it is already in the stream, just switch to it. */
+  function adoptNext() {
+    const n = S.upNext
+    S.upNext = null
+    S.dataRef = n.data
+    S.mk = n.mk
+    S.base = n.mv
+    S.peaksMs = n.peaksMs
+    S.shift = n.shift
+    S.adopted = true
+  }
+
+  /** The video ended with the next path queued: keep the device running. */
+  function beginCrossing() {
+    S.crossing = true
+    S.adopted = false
+    clearTimeout(S.crossTimer)
+    // Nothing followed after all: stop as usual
+    S.crossTimer = setTimeout(() => S.crossing && haltDevice(), 1500)
+  }
+
   /**
    * Feeding the move queue must not stall when the tab is in the background:
    * browsers throttle main-thread timers there (down to ~1/min after a few
@@ -772,7 +927,17 @@
 
   function onTick() {
     if (!S.playing || S.stalled || !canSend()) return
-    const t = pathMs()
+    if (S.crossing) {
+      const v = S.video
+      if (!S.adopted || v.paused || v.ended || v.readyState < 3) return
+      S.crossing = false
+      clearTimeout(S.crossTimer)
+      // Line the device clock up with the new video (does not stop the motor)
+      const now = pathMs() + S.shift
+      send(pPlay(Math.max(0, Math.round(now))))
+      S.clock = { ms: now, wall: performance.now() }
+    }
+    const t = pathMs() + S.shift
     if (S.waitStart) {
       if (t >= 0) {
         S.waitStart = false
@@ -807,10 +972,16 @@
     })
     v.addEventListener('pause', () => {
       if (!S.enabled || S.selfPause || S.scrubbing) return
+      if (v.paused) S.handoff = null
+      if (v.ended && S.playing && S.upNext) return beginCrossing()
+      if (S.crossing) return
+      // A video reaching its end fires 'pause' first: note where the rail is
+      if (v.ended) S.endDepth = S.playing && S.mk.length ? depthAt(pathMs()) : null
       haltDevice()
       schedulePrepare(false)
     })
     v.addEventListener('seeking', () => {
+      S.handoff = null
       if (S.enabled && !S.selfPause) haltDevice()
     })
     v.addEventListener('seeked', () => {
@@ -818,19 +989,20 @@
         schedulePrepare(true)
     })
     v.addEventListener('ended', () => {
-      if (S.enabled) haltDevice()
+      if (S.enabled && !S.crossing) haltDevice()
     })
     v.addEventListener('waiting', () => {
-      if (S.enabled && S.playing && !S.stalled) {
+      if (S.enabled && S.playing && !S.stalled && !S.crossing) {
         S.stalled = true
         S.clock = null
         send(pCmd(CMD.PAUSE))
       }
     })
     v.addEventListener('playing', () => {
+      if (S.enabled && S.handoff) startPlay()
       if (S.enabled && S.stalled) {
         S.stalled = false
-        const t = pathMs()
+        const t = pathMs() + S.shift
         if (t >= 0) sendPlay(Math.round(t))
         else S.waitStart = true
       }
@@ -1127,8 +1299,8 @@
       return { ok: false, reason: 'Could not reach the OSSM relay.' }
     if (!(await waitFor(() => canSend(), 3000)))
       return { ok: false, reason: 'No OSSM connected to the relay.' }
-    send(pU32(CMD.SET_SPEED_LIMIT, c.maxSpeed))
-    send(pU32(CMD.SET_GLOBAL_ACCELERATION, c.maxAccel))
+    send(pU32(CMD.SET_SPEED_LIMIT, Math.min(c.maxSpeed, 200000)))
+    send(pU32(CMD.SET_GLOBAL_ACCELERATION, Math.min(c.maxAccel, 2147483647)))
     send(pRange(0, Math.round(clamp(c.rangeMin, 0, 100) * 100)))
     send(pRange(1, Math.round(clamp(c.rangeMax, 0, 100) * 100)))
     send(pU32(CMD.SET_HOMING_SPEED, c.homingSpeed))
@@ -1144,6 +1316,7 @@
   // Non-player pages: while OSSM is enabled, park the rail at its minimum.
   function bootIdle() {
     if (document.getElementById('playerLayout')) return
+    if (document.body.hasAttribute('data-ossm-control')) return // that page drives the rail
     let on = getConfig().enabled
     try {
       const ss = sessionStorage.getItem('bx_ossm_on')
@@ -1158,5 +1331,5 @@
     document.addEventListener('DOMContentLoaded', bootIdle)
   else bootIdle()
 
-  window.BxOssm = { getConfig, setConfig, CFG_DEFAULTS, preview, setVideoKey }
+  window.BxOssm = { getConfig, setConfig, CFG_DEFAULTS, preview, setVideoKey, handoff, queueNext }
 })()

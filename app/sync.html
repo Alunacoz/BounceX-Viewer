@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Sync calibration — BounceX Viewer</title>
+<link rel="stylesheet" href="style.css" />
+<style>
+.sy{max-width:520px;margin:0 auto;padding:1.5rem 1rem;text-align:center}
+#beat{width:100%;height:220px}
+.sy .row{display:flex;gap:.5rem;justify-content:center;align-items:center;flex-wrap:wrap;margin:.75rem 0}
+#off{width:6.5rem;text-align:center;font:700 1.3rem var(--mono);color:var(--accent)}
+</style>
+</head>
+<body data-ossm-control>
+<header class="site-header">
+  <a href="index.html" class="site-logo">Bounce <span>X</span></a>
+  <nav class="header-nav"><a href="index.html">Browse</a><a href="ossm.html">OSSM</a><a href="about.html">About</a><a href="settings.html" class="active">Settings</a><a href="manager.html" id="managerLink">Manager</a></nav>
+</header>
+<main class="sy">
+  <a href="settings.html" class="back-btn">← Back to settings</a>
+  <h1 class="settings-title">Sync calibration</h1>
+  <p class="settings-hint">The rail should reach its deepest point exactly on the click, as the ball touches the top line. Rail late: press +. Rail early: press −.</p>
+  <canvas id="beat" width="480" height="220"></canvas>
+  <div class="row">
+    <button class="settings-btn settings-btn-primary" id="toggle">Start metronome</button>
+    <select class="settings-select" id="bpm" style="min-width:0"><option>40</option><option selected>60</option><option>80</option></select> BPM
+  </div>
+  <div class="row">
+    <button class="settings-btn settings-btn-secondary" data-step="-1">−1</button>
+    <label><input type="number" class="settings-number" id="off" step="1" min="-5000" max="5000" aria-label="Sync offset in milliseconds"> ms</label>
+    <button class="settings-btn settings-btn-secondary" data-step="1">+1</button>
+  </div>
+  <div class="row">
+    <button class="settings-btn settings-btn-secondary" data-step="-100">−100</button>
+    <button class="settings-btn settings-btn-secondary" data-step="-10">−10</button>
+    <button class="settings-btn settings-btn-secondary" data-step="10">+10</button>
+    <button class="settings-btn settings-btn-secondary" data-step="100">+100</button>
+  </div>
+  <p class="settings-hint" id="status">Connecting…</p>
+  <p class="settings-hint">Saved as you change it. Use the same speakers or headphones you watch with.</p>
+</main>
+<script src="nav-config.js"></script>
+<script src="ossm.js"></script>
+<script src="sync.js"></script>
+</body>
+</html>

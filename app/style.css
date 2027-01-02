@@ -2997,3 +2997,8 @@ body.theater-mode .bouncex-wrap.overlay-mode {
   outline: none;
   border-color: var(--accent);
 }
+
+/* Gapless playback: the hidden video that buffers the next one */
+.player-video-wrap video[data-standby] {
+  display: none !important;
+}

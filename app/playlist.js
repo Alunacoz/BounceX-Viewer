@@ -256,7 +256,7 @@ function parseBx(raw) {
 }
 
 function setupPlaylistPlayer(playlist, metas) {
-  const video = document.getElementById('mainVideo')
+  const video = gaplessVideo(document.getElementById('mainVideo'))
   const canvas = document.getElementById('bxCanvas')
   const bxWrap = document.getElementById('bxWrap')
 
@@ -354,6 +354,7 @@ function setupPlaylistPlayer(playlist, metas) {
   let repeatOn = readFlag('bx_pl_repeat')
   let order = metas.map((_, i) => i) // play order (indexes into metas)
   let pos = 0 // where the current track sits in `order`
+  let nextLap = null // next shuffled lap, decided early so it can be buffered
 
   function shuffled(list) {
     const a = [...list]
@@ -366,6 +367,7 @@ function setupPlaylistPlayer(playlist, metas) {
 
   /** (Re)build the play order around the track that should come first/now. */
   function buildOrder(current) {
+    nextLap = null
     const all = metas.map((_, i) => i)
     if (!shuffleOn) {
       order = all
@@ -376,28 +378,39 @@ function setupPlaylistPlayer(playlist, metas) {
     pos = 0
   }
 
-  function goTrack(dir) {
+  /** Where prev (-1) / next (1) would go, without going there. */
+  function findTrack(dir) {
     const n = order.length
+    let list = order
     let p = pos
     for (let tries = 0; tries < n; tries++) {
       p += dir
       if (p >= n || p < 0) {
-        if (!repeatOn) return // end (or start) of the playlist
+        if (!repeatOn) return null // end (or start) of the playlist
         if (shuffleOn && p >= n) {
-          // a new shuffled lap; don't open it with the track that just played
-          order = shuffled(metas.map((_, i) => i))
-          if (n > 1 && order[0] === currentIndex)
-            [order[0], order[1]] = [order[1], order[0]]
+          if (!nextLap) {
+            // a new shuffled lap; don't open it with the track that just played
+            nextLap = shuffled(metas.map((_, i) => i))
+            if (n > 1 && nextLap[0] === currentIndex)
+              [nextLap[0], nextLap[1]] = [nextLap[1], nextLap[0]]
+          }
+          list = nextLap
         }
         p = p >= n ? 0 : n - 1
       }
-      const idx = order[p]
-      if (!metas[idx]._missing) {
-        pos = p
-        loadTrack(idx)
-        return
-      }
+      const index = list[p]
+      if (!metas[index]._missing) return { list, p, index }
     }
+    return null
+  }
+
+  function goTrack(dir) {
+    const t = findTrack(dir)
+    if (!t) return
+    if (t.list === nextLap) nextLap = null
+    order = t.list
+    pos = t.p
+    loadTrack(t.index)
   }
 
   const shuffleBtn = document.getElementById('plShuffleBtn')
@@ -461,6 +474,48 @@ function setupPlaylistPlayer(playlist, metas) {
     throw lastErr
   }
 
+  /** Per-entry override → first bxFiles entry → <folder>.bx */
+  const bxFileFor = (meta) =>
+    meta._bxFile ||
+    (meta.bxFiles && meta.bxFiles[0] ? meta.bxFiles[0].file : null) ||
+    `${meta._folder}.bx`
+  const videoUrlFor = (meta) =>
+    trackUrl(meta._folder, meta.videoFile || `${meta._folder}.mp4`)
+
+  /** A track's path plus the fonts its text effects need. */
+  async function loadBx(folder, file) {
+    const bx = await fetchBx(folder, file)
+    await loadEffectFonts(bx.effects, folder)
+    return bx
+  }
+
+  // ── Gapless: buffer the next track's video and path before it is needed ────
+  let nextBx = null // { url, promise }
+
+  function preloadNext() {
+    if (loopOn) return window.BxOssm && BxOssm.queueNext(null)
+    if (!video.nearEnd()) return
+    const t = findTrack(1)
+    if (!t) return window.BxOssm && BxOssm.queueNext(null)
+    const meta = metas[t.index]
+    const url = videoUrlFor(meta)
+    if (video.prepare(url)) {
+      const entry = { url, bx: null, promise: loadBx(meta._folder, bxFileFor(meta)) }
+      // A failure is retried when the track is loaded
+      entry.promise.then((bx) => (entry.bx = bx)).catch(() => {})
+      nextBx = entry
+    }
+    if (window.BxOssm && nextBx && nextBx.url === url && nextBx.bx)
+      BxOssm.queueNext({
+        data: nextBx.bx.markerData,
+        peaks: nextBx.bx.peaks,
+        offsetSecs: typeof meta.offset === 'number' ? meta.offset / 1000 : 0,
+        key: meta._folder,
+      })
+  }
+  video.addEventListener('timeupdate', preloadNext)
+  video.addEventListener('progress', preloadNext)
+
   function applyBxToEngine(bx) {
     track.markerData = bx.markerData
     track.effects = bx.effects
@@ -481,17 +536,26 @@ function setupPlaylistPlayer(playlist, metas) {
     if (k >= 0) pos = k // clicking a track in the list moves the play position
     const meta = metas[index]
     const folder = meta._folder
+    if (window.BxOssm) BxOssm.handoff() // before setVideoKey changes the offset
     if (window.BxOssm) BxOssm.setVideoKey(folder)
 
     updateInfoPanel(meta, index)
     hideWarn()
 
+    const url = videoUrlFor(meta)
+    const buffered = !meta._missing && video.has(url)
+    const early = buffered && nextBx && nextBx.url === url ? nextBx.promise : null
+    nextBx = null
+
     // Stop the old stream FIRST. A playing <video> holds a long-lived range
     // request open; dropping it immediately frees the connection for the
-    // fetches below.
+    // fetches below. (A buffered track is swapped in further down instead.)
     video.pause()
-    video.removeAttribute('src')
-    video.load()
+    if (!buffered) {
+      video.drop()
+      video.removeAttribute('src')
+      video.load()
+    }
 
     const initialFrames =
       meta.durationSecs != null
@@ -517,11 +581,7 @@ function setupPlaylistPlayer(playlist, metas) {
       return
     }
 
-    // Determine which bx file to load: per-entry override → first bxFiles entry
-    const bxFileToLoad =
-      meta._bxFile ||
-      (meta.bxFiles && meta.bxFiles[0] ? meta.bxFiles[0].file : null) ||
-      `${folder}.bx`
+    const bxFileToLoad = bxFileFor(meta)
 
     renderBxSelect(meta, folder, bxFileToLoad, token)
 
@@ -544,15 +604,17 @@ function setupPlaylistPlayer(playlist, metas) {
     )
 
     // Start the video straight away; the path streams in alongside.
-    video.src = trackUrl(folder, meta.videoFile || `${folder}.mp4`)
-    video.load()
+    if (buffered) video.swap()
+    else {
+      video.src = url
+      video.load()
+    }
     engine.resizeCanvas()
     video.play().catch(() => {})
 
     try {
-      const bx = await fetchBx(folder, bxFileToLoad)
-      if (token !== loadToken) return
-      await loadEffectFonts(bx.effects, folder)
+      const load = () => loadBx(folder, bxFileToLoad)
+      const bx = await (early ? early.catch(load) : load())
       if (token !== loadToken) return
       applyBxToEngine(bx)
     } catch (e) {
