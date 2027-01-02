@@ -8,7 +8,7 @@
 .sy{max-width:520px;margin:0 auto;padding:1.5rem 1rem;text-align:center}
 #beat{width:100%;height:220px}
 .sy .row{display:flex;gap:.5rem;justify-content:center;align-items:center;flex-wrap:wrap;margin:.75rem 0}
-#off{min-width:7rem;font:700 1.3rem var(--mono);color:var(--accent)}
+#off{width:6.5rem;text-align:center;font:700 1.3rem var(--mono);color:var(--accent)}
 </style>
 </head>
 <body data-ossm-control>
@@ -26,9 +26,13 @@
     <select class="settings-select" id="bpm" style="min-width:0"><option>40</option><option selected>60</option><option>80</option></select> BPM
   </div>
   <div class="row">
+    <button class="settings-btn settings-btn-secondary" data-step="-1">−1</button>
+    <label><input type="number" class="settings-number" id="off" step="1" min="-5000" max="5000" aria-label="Sync offset in milliseconds"> ms</label>
+    <button class="settings-btn settings-btn-secondary" data-step="1">+1</button>
+  </div>
+  <div class="row">
     <button class="settings-btn settings-btn-secondary" data-step="-100">−100</button>
     <button class="settings-btn settings-btn-secondary" data-step="-10">−10</button>
-    <span id="off"></span>
     <button class="settings-btn settings-btn-secondary" data-step="10">+10</button>
     <button class="settings-btn settings-btn-secondary" data-step="100">+100</button>
   </div>

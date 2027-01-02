@@ -11,7 +11,9 @@
   const cfg = () => ({ loopMinSecs: 0.2, loopMaxSecs: 6, smoothing: 12, ...BxOssm.getConfig() })
 
   let ws = null, deviceUp = false, mode = 'position'
-  let running = false, homing = null, gen = 0, note = ''
+  let running = false, paused = false, homing = null, gen = 0, note = ''
+  let held = false, pausedAt = 0, freezeTimer = null // held: paused mid-motion, resumable in place
+  let bpmTimer = null // typed tempo waiting for the typing to stop
 
   // ── Transport ──
   const ready = () => ws && ws.readyState === 1 && deviceUp
@@ -67,7 +69,9 @@
   /** Forget all motion state. Sends nothing. */
   function reset(why = '') {
     gen++
+    clearTimeout(bpmTimer)
     running = false
+    paused = false
     homing = null
     note = why
     pos.target = pos.value = 0
@@ -76,30 +80,82 @@
     looping = false
     paint()
   }
-  /** Instant stop (both loop pads at the bottom, Space/Esc, leaving the page). */
+  /** Instant stop that forgets the speed (Esc, leaving the page). */
   function stop() {
     send(CMD.PAUSE)
     reset()
   }
 
-  /** First touch of a pad: send limits, move to the start point, then run. */
-  async function arm() {
+  /**
+   * Stop the rail where it is and remember everything (Space).
+   * The firmware's PAUSE alone lets the motor finish its current stroke, so
+   * first cap the speed at 1 step/s while it is still running that stroke.
+   */
+  function pause() {
+    gen++
+    clearTimeout(bpmTimer)
+    held = running // false during homing, which the firmware cannot interrupt
+    running = false
+    homing = null
+    paused = true
+    pausedAt = performance.now()
+    send(CMD.SPEED, [4, 1])
+    // Position mode only applies a new speed while a move is active
+    if (held && mode === 'position') send(CMD.SMOOTH, [4, 100], [2, pos.sent], [1, 0], [1, 0], [1, 0])
+    // Give the firmware loop time to apply the cap before it goes idle
+    freezeTimer = setTimeout(() => send(CMD.PAUSE), 50)
+    note = 'Paused. Space resumes, Esc clears.'
+    paint()
+  }
+
+  /** Continue from where the rail stopped: no homing, same speed and stroke clock. */
+  function resume() {
+    if (!ready()) return
+    if (!held) return arm(true)
+    clearTimeout(freezeTimer)
+    paused = false
+    running = true
+    note = ''
+    sendLimits()
+    if (mode === 'loop' && looping) {
+      // PLAY without a time keeps the firmware's saved stroke phase and time
+      send(CMD.PLAY, [1, MODE.loop])
+      phaseAt += performance.now() - pausedAt
+      sendLoop() // only sends if something changed while paused
+    }
+    pos.sent = null
+    paint()
+  }
+
+  /**
+   * Send limits, move to the start point, then run. `resume` keeps the loop
+   * speed from before a pause; any other start eases in from zero.
+   */
+  async function arm(resume = false) {
     if (!ready() || running || homing) return
     const g = ++gen
+    clearTimeout(freezeTimer)
+    if (paused && !resume) {
+      for (const s of sides) s.value = 0
+      lastLoop = ''
+      looping = false
+    }
+    paused = held = false
+    const start = depth(mode === 'position' ? pos.value : 0)
     note = 'Moving to start…'
     sendLimits()
     send(CMD.PAUSE)
     send(CMD.RESET)
     const done = new Promise((r) => (homing = () => r(true)))
     paint()
-    send(CMD.HOMING, [4, depth(0)])
+    send(CMD.HOMING, [4, start])
     const ok = await Promise.race([done, new Promise((r) => setTimeout(r, 20000, false))])
     if (g !== gen) return
     if (!ok) return reset('Homing timed out')
     homing = null
     note = ''
     running = true
-    pos.sent = depth(0)
+    pos.sent = start
     paint()
   }
 
@@ -130,9 +186,11 @@
     const both = linked ? sides : [p]
     for (const s of both) {
       s.target = p.target
+      // Lowered while stopped: never start faster than the pad now shows
+      if (!running) s.value = Math.min(s.value, s.target)
       if (s.target === 0) s.value = 0 // bottom = stop now, no easing
     }
-    if (p.target === 0) sendLoop()
+    if (p.target === 0 && running) sendLoop()
   }
   $('link').onclick = () => {
     linked = !linked
@@ -176,21 +234,60 @@
     looping = true
   }
 
-  // ── Tap tempo: one tap per beat, one full in + out stroke per beat ──
+  // ── Tempo (tapped or typed): one full in + out stroke per beat ──
+  /**
+   * Aim both sides at `bpm`. A tapped tempo eases in like a pad drag; `now`
+   * (typed) changes the speed at once. Starting from a stop always eases in.
+   */
+  function setBpm(bpm, now = false) {
+    const c = cfg()
+    const half = clamp(30 / bpm, c.loopMinSecs, c.loopMaxSecs)
+    const v = clamp((c.loopMaxSecs - half) / (c.loopMaxSecs - c.loopMinSecs || 1), 0.03, 1)
+    for (const s of sides) {
+      s.target = v
+      if (now && (running || held)) s.value = v
+      else if (!running) s.value = Math.min(s.value, v)
+    }
+    const actual = 30 / secs(v)
+    const limited = Math.abs(actual - bpm) > 0.5
+    $('bpm').textContent = limited ? `Stroke limit: ${Math.round(actual)} BPM` : `${Math.round(bpm)} BPM`
+    // While paused, a typed tempo waits for Space instead of restarting the rail
+    if (now && paused && held) $('bpm').textContent += ' on resume'
+    else arm()
+  }
+
+  function typedBpm() {
+    clearTimeout(bpmTimer)
+    const bpm = parseFloat($('bpmInput').value)
+    if (bpm > 0) setBpm(bpm, true)
+  }
+  // Applies as soon as the typing stops (so "120" does not pass through 1 and 12)
+  $('bpmInput').oninput = () => {
+    clearTimeout(bpmTimer)
+    bpmTimer = setTimeout(typedBpm, 600)
+  }
+  // Braces matter: returning false from onkeydown would block the key
+  $('bpmInput').onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.repeat) typedBpm()
+  }
+
+  /** Keep the box showing the tempo the pads are aimed at. */
+  let shownTargets = ''
+  function showBpm() {
+    const key = sides.map((s) => s.target).join()
+    if (key === shownTargets || document.activeElement === $('bpmInput')) return
+    shownTargets = key
+    const on = sides.every((s) => s.target > 0)
+    $('bpmInput').value = on ? Math.round(600 / (secs(sides[0].target) + secs(sides[1].target))) / 10 : ''
+  }
+
   let taps = []
   $('tap').onclick = () => {
     const now = performance.now()
     if (taps.length && now - taps[taps.length - 1] > 3000) taps = []
     taps = [...taps, now].slice(-6)
     if (taps.length < 2) return void ($('bpm').textContent = 'Tap again…')
-    const beat = (now - taps[0]) / (taps.length - 1) / 1000
-    const c = cfg()
-    const half = clamp(beat / 2, c.loopMinSecs, c.loopMaxSecs)
-    // Only the target changes, so speed still eases in like a pad drag
-    const v = clamp((c.loopMaxSecs - half) / (c.loopMaxSecs - c.loopMinSecs || 1), 0.03, 1)
-    for (const s of sides) s.target = v
-    $('bpm').textContent = `${Math.round(60 / beat)} BPM` + (half === beat / 2 ? '' : ' (at stroke limit)')
-    arm()
+    setBpm((60000 * (taps.length - 1)) / (now - taps[0]))
   }
 
   // ── 60 Hz tick (same rate as the Sauce app) ──
@@ -220,7 +317,10 @@
         sendLoop()
       }
     }
-    if (mode === 'loop') draw(now)
+    if (mode === 'loop') {
+      draw(now)
+      showBpm()
+    }
     for (const p of [pos, ...sides]) {
       p.fill.style.height = p.value * 100 + '%'
       p.ghost.style.height = p.target * 100 + '%'
@@ -238,6 +338,7 @@
   /** Scrolling waveform with a ball at "now", like the player. */
   function draw(now) {
     const c = $('curve'), x = c.getContext('2d')
+    if (paused && held) now = pausedAt
     if (looping) while (now - phaseAt > device[phase]) {
       phaseAt += device[phase]
       phase ^= 1
@@ -338,7 +439,8 @@
   document.querySelectorAll('[data-mode]').forEach((b) => {
     b.onclick = () => {
       if (b.dataset.mode === mode) return
-      if (running || homing) stop()
+      clearTimeout(bpmTimer)
+      if (running || homing || paused) stop()
       mode = b.dataset.mode
       for (const m of ['position', 'loop']) $(m).hidden = m !== mode
       document.querySelectorAll('[data-mode]').forEach((x) => x.classList.toggle('active', x === b))
@@ -347,10 +449,18 @@
   document.addEventListener('keydown', (e) => {
     if (e.code !== 'Escape' && e.code !== 'Space') return
     e.preventDefault()
-    stop()
+    if (e.code === 'Escape') return stop()
+    if (e.repeat) return
+    if (running || homing) pause()
+    else if (paused) resume()
   })
+  // A focused button or checkbox would otherwise also "click" when Space is released
+  document.addEventListener('keyup', (e) => e.code === 'Space' && e.preventDefault())
   // Safety: never keep moving when nobody can see the controls
-  const leave = () => (running || homing) && stop()
+  const leave = () => {
+    clearTimeout(bpmTimer)
+    if (running || homing) stop()
+  }
   document.addEventListener('visibilitychange', () => document.hidden && leave())
   window.addEventListener('pagehide', leave)
 

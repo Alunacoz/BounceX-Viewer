@@ -2310,7 +2310,7 @@
             <div class="create-pkg-title" id="createPkgPanelTitle">Create Video</div>
             <div class="create-pkg-subtitle" id="createPkgPanelSubtitle">Build a new video from scratch</div>
           </div>
-          <button class="create-pkg-close" onclick="closeCreatePkg()">
+          <button class="create-pkg-close" onclick="requestCloseCreatePkg()">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
             </svg>
@@ -2490,7 +2490,7 @@
             <span id="createPkgProgressText">Creating package…</span>
           </div>
           <div class="create-pkg-error" id="createPkgError"></div>
-          <button class="create-pkg-cancel-btn" onclick="closeCreatePkg()">Cancel</button>
+          <button class="create-pkg-cancel-btn" onclick="requestCloseCreatePkg()">Cancel</button>
           <button class="create-pkg-submit-btn" id="createPkgSubmitBtn" onclick="submitCreatePkg()">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" id="createPkgSubmitIcon">
               <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
@@ -2591,7 +2591,7 @@
             <div class="create-pl-title" id="plPanelTitle">Create Playlist</div>
             <div class="create-pl-subtitle" id="plPanelSubtitle">Build a new playlist from your videos</div>
           </div>
-          <button class="create-pl-close" onclick="closeCreatePlaylist()">
+          <button class="create-pl-close" onclick="requestCloseCreatePlaylist()">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
             </svg>
@@ -2634,6 +2634,16 @@
                 <div class="pkg-drop-hint" id="plThumbDropHint">jpg, png, webp · click to browse</div>
                 <div class="pkg-drop-filename" id="plThumbDropFilename" style="display:none"></div>
                 <button class="pkg-drop-clear" id="plThumbDropClear" onclick="clearPlThumbFile(event)" title="Remove">✕</button>
+              </div>
+              <div id="plFramePicker" style="display:none;margin-top:0.75rem">
+                <label class="pkg-label" for="plFrameSource" style="margin-bottom:0.4rem">Or pick a frame from a video</label>
+                <select class="pkg-select" id="plFrameSource"></select>
+                <div id="plFrameControls" style="display:none">
+                  <video id="plFrameVideo" muted playsinline preload="auto" crossorigin="anonymous" style="width:100%;max-height:220px;background:#000;margin-top:0.5rem"></video>
+                  <input type="range" id="plFrameSeek" min="0" max="1000" value="0" style="width:100%" aria-label="Choose frame">
+                  <button type="button" class="create-pl-cancel-btn" id="plFrameUse">Use this frame</button>
+                  <span class="pkg-drop-hint" id="plFrameMsg"></span>
+                </div>
               </div>
             </div>
 
@@ -2682,7 +2692,7 @@
             <span id="createPlProgressText">Creating…</span>
           </div>
           <div class="create-pl-error" id="createPlError"></div>
-          <button class="create-pl-cancel-btn" onclick="closeCreatePlaylist()">Cancel</button>
+          <button class="create-pl-cancel-btn" onclick="requestCloseCreatePlaylist()">Cancel</button>
           <button class="create-pl-submit-btn" id="createPlSubmitBtn" onclick="submitCreatePlaylist()">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
@@ -2919,7 +2929,7 @@
           )
           closeConfirm()
           closeMeta()
-          closeCreatePlaylist()
+          requestCloseCreatePlaylist()
           closeCreateExport()
           closePrune()
           if (_deleteMode && !dialogOpen) toggleDeleteMode(false)
@@ -3851,6 +3861,40 @@
         }
       }
 
+      // ── Confirm before discarding a half-built video / playlist ───────────
+      const isOverlayOpen = (id) => document.getElementById(id).classList.contains('active')
+
+      function hasUnsavedVideo() {
+        return isOverlayOpen('createPkgOverlay') && !_pkgEditMode && !!(
+          _pkgVideoFile || _pkgThumbFile ||
+          _bxEntries.some((e) => e && e.file) ||
+          [..._pkgFonts.values()].some((f) => f.file)
+        )
+      }
+
+      function hasUnsavedPlaylist() {
+        return isOverlayOpen('createPlaylistOverlay') && !_plEditMode &&
+          !!(_plSelectedVideos.length || _plThumbFile)
+      }
+
+      // The close functions stay unguarded: a successful save calls them too
+      function requestCloseCreatePkg() {
+        if (hasUnsavedVideo() && !confirm('Discard this video? The files you added will be lost.')) return
+        closeCreatePkg()
+      }
+
+      function requestCloseCreatePlaylist() {
+        if (!isOverlayOpen('createPlaylistOverlay')) return
+        if (hasUnsavedPlaylist() && !confirm('Discard this playlist? The items you added will be lost.')) return
+        closeCreatePlaylist()
+      }
+
+      window.addEventListener('beforeunload', (e) => {
+        if (!hasUnsavedVideo() && !hasUnsavedPlaylist()) return
+        e.preventDefault()
+        e.returnValue = ''
+      })
+
       function closeCreatePkg() {
         document.getElementById('createPkgOverlay').classList.remove('active')
         _pkgEditMode = false
@@ -4571,7 +4615,7 @@
 
       // ── Close on backdrop click ───────────────────────────────────────────
       document.getElementById('createPkgOverlay').addEventListener('click', (e) => {
-        if (e.target === document.getElementById('createPkgOverlay')) closeCreatePkg()
+        if (e.target === document.getElementById('createPkgOverlay')) requestCloseCreatePkg()
       })
 
       // ── Prevent global drop overlay from firing inside create panel ───────
@@ -4599,7 +4643,7 @@
       document.getElementById('createPlaylistOverlay').addEventListener('dragenter', (e) => e.stopPropagation())
       document.getElementById('createPlaylistOverlay').addEventListener('drop', (e) => e.stopPropagation())
       document.getElementById('createPlaylistOverlay').addEventListener('click', (e) => {
-        if (e.target === document.getElementById('createPlaylistOverlay')) closeCreatePlaylist()
+        if (e.target === document.getElementById('createPlaylistOverlay')) requestCloseCreatePlaylist()
       })
 
       // ── Create / Edit Playlist ─────────────────────────────────────────────
@@ -4748,6 +4792,61 @@
 
       setupFileDrop('plThumbDropZone', (f) => _setPlThumb(f))
 
+      // ── Thumbnail from a playlist video ───────────────────────────────────
+
+      let _plFrameId = '' // video currently loaded in the picker
+
+      function _updatePlFramePicker() {
+        const select = document.getElementById('plFrameSource')
+        document.getElementById('plFramePicker').style.display = _plSelectedVideos.length ? '' : 'none'
+        select.innerHTML = '<option value="">Choose a video…</option>' +
+          _plSelectedVideos.map((v) => `<option value="${esc(v.id)}">${esc(v.title)}</option>`).join('')
+        const keep = _plSelectedVideos.some((v) => v.id === _plFrameId)
+        select.value = keep ? _plFrameId : ''
+        if (!keep && _plFrameId) _loadPlFrameVideo('')
+      }
+
+      function _loadPlFrameVideo(id) {
+        _plFrameId = id
+        const video = document.getElementById('plFrameVideo')
+        document.getElementById('plFrameControls').style.display = id ? '' : 'none'
+        document.getElementById('plFrameSeek').value = 0
+        document.getElementById('plFrameMsg').textContent = ''
+        if (!id) {
+          video.removeAttribute('src')
+          video.load()
+          return
+        }
+        const meta = _plAllVideos.find((v) => v._folder === id)
+        const file = (meta && meta.videoFile) || `${id}.mp4`
+        video.src = `${SITE_URL}/videos/${encodeURIComponent(id)}/${encodeURIComponent(file)}`
+      }
+
+      document.getElementById('plFrameSource').addEventListener('change', (e) => _loadPlFrameVideo(e.target.value))
+      document.getElementById('plFrameVideo').addEventListener('error', () => {
+        if (_plFrameId) document.getElementById('plFrameMsg').textContent =
+          'Cannot preview this video. Restart the servers, pick another video, or add an image.'
+      })
+      document.getElementById('plFrameSeek').addEventListener('input', (e) => {
+        const video = document.getElementById('plFrameVideo')
+        if (video.duration) video.currentTime = (e.target.value / 1000) * video.duration
+      })
+      document.getElementById('plFrameUse').addEventListener('click', () => {
+        const video = document.getElementById('plFrameVideo')
+        const msg = document.getElementById('plFrameMsg')
+        if (video.readyState < 2 || video.seeking) return (msg.textContent = 'Frame still loading, try again.')
+        const id = _plFrameId
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.min(640, video.videoWidth)
+        canvas.height = Math.round((canvas.width * video.videoHeight) / video.videoWidth)
+        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height)
+        canvas.toBlob((blob) => {
+          if (!blob || id !== _plFrameId) return
+          _setPlThumb(new File([blob], 'thumb.jpg', { type: 'image/jpeg' }))
+          msg.textContent = 'Thumbnail set. Save to keep it.'
+        }, 'image/jpeg', 0.85)
+      })
+
       // ── Video pool ─────────────────────────────────────────────────────────
 
       async function _loadPlVideoPool() {
@@ -4822,6 +4921,7 @@
         const list = document.getElementById('plSelectedList')
         const countEl = document.getElementById('plSelCount')
         countEl.textContent = _plSelectedVideos.length ? `(${_plSelectedVideos.length})` : ''
+        _updatePlFramePicker()
 
         list.innerHTML = ''
         if (_plSelectedVideos.length === 0) {

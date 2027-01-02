@@ -127,8 +127,8 @@
   }
 
   function paint() {
-    const v = BxOssm.getConfig().offsetMs
-    $('off').textContent = `${v > 0 ? '+' : ''}${v} ms`
+    // Don't overwrite a number while it is being typed
+    if (document.activeElement !== $('off')) $('off').value = BxOssm.getConfig().offsetMs
     $('status').textContent = note || (!deviceUp ? 'No OSSM found (metronome still works).' : synced ? 'OSSM running' : running ? 'Moving to start…' : 'OSSM ready')
   }
 
@@ -165,16 +165,21 @@
     stop()
     start()
   }
+  function setOffset(v) {
+    BxOssm.setConfig({ offsetMs: Math.max(-5000, Math.min(5000, Math.round(v))) })
+    $('off').value = BxOssm.getConfig().offsetMs
+    // Wait for the presses to settle before restarting the device clock
+    clearTimeout(resync)
+    resync = setTimeout(() => running && synced && play(), 250)
+  }
   document.querySelectorAll('[data-step]').forEach((b) => {
-    b.onclick = () => {
-      const v = BxOssm.getConfig().offsetMs + Number(b.dataset.step)
-      BxOssm.setConfig({ offsetMs: Math.max(-5000, Math.min(5000, v)) })
-      paint()
-      // Wait for the presses to settle before restarting the device clock
-      clearTimeout(resync)
-      resync = setTimeout(() => running && synced && play(), 250)
-    }
+    b.onclick = () => setOffset(BxOssm.getConfig().offsetMs + Number(b.dataset.step))
   })
+  // Typed values apply on Enter or when the box loses focus
+  $('off').onchange = () => {
+    const v = parseFloat($('off').value)
+    setOffset(Number.isNaN(v) ? BxOssm.getConfig().offsetMs : v)
+  }
   document.addEventListener('keydown', (e) => e.code === 'Escape' && running && stop())
   document.addEventListener('visibilitychange', () => document.hidden && running && stop())
   window.addEventListener('pagehide', () => running && stop())

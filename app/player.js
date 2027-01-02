@@ -299,7 +299,7 @@ function setupPlayer(data) {
   // Current video — all re-assigned by switchTo() when autoplay moves on.
   let { meta, id, path, markers, totalFrames, bxSources } = data
 
-  const video = document.getElementById('mainVideo')
+  const video = gaplessVideo(document.getElementById('mainVideo'))
   const canvas = document.getElementById('bxCanvas')
   const bxWrap = document.getElementById('bxWrap')
 
@@ -563,12 +563,50 @@ function setupPlayer(data) {
     }, 100)
   }
 
+  // ── Gapless: buffer the autoplay video before this one ends ───────────────
+  const videoUrlFor = (m, vid) =>
+    `${VIDEO_BASE}/${encodeURIComponent(vid)}/${encodeURIComponent(m.videoFile)}`
+  let prepared = null // { id, data: Promise }
+
+  function preloadNext() {
+    if (switching) return
+    const settings = typeof getSettings === 'function' ? getSettings() : {}
+    const noNext = loopOn || !nextVideo || settings.autoplay !== true
+    // The OSSM only runs straight on when there is no countdown
+    if (window.BxOssm && (noNext || Number(settings.autoplayDelaySecs) !== 0))
+      BxOssm.queueNext(null)
+    if (noNext || !video.nearEnd()) return
+    const nextId = nextVideo.id
+    if (!prepared || prepared.id !== nextId) {
+      const entry = { id: nextId, data: loadVideoData(nextId), result: null }
+      prepared = entry
+      entry.data
+        .then((d) => {
+          entry.result = d
+          if (prepared === entry) video.prepare(videoUrlFor(d.meta, nextId))
+        })
+        .catch(() => {}) // reported by goNext
+    }
+    const d = prepared.result
+    if (d && window.BxOssm && Number(settings.autoplayDelaySecs) === 0)
+      BxOssm.queueNext({
+        data: d.bxSources[0].data,
+        peaks: d.bxSources[0]._peaks,
+        offsetSecs: typeof d.meta.offset === 'number' ? d.meta.offset / 1000 : 0,
+        key: nextId,
+      })
+  }
+  video.addEventListener('timeupdate', preloadNext)
+  video.addEventListener('progress', preloadNext)
+
   async function goNext(nextId) {
     if (switching) return
     switching = true
     cancelCountdown()
     try {
-      switchTo(await loadVideoData(nextId))
+      const early = prepared && prepared.id === nextId ? prepared.data : null
+      prepared = null
+      switchTo(await (early || loadVideoData(nextId)))
     } catch (e) {
       console.warn('Autoplay switch failed, loading page instead:', e)
       location.href = `watch.html?v=${encodeURIComponent(nextId)}`
@@ -692,6 +730,7 @@ function setupPlayer(data) {
   }
 
   function switchTo(d) {
+    if (window.BxOssm) BxOssm.handoff() // while the old path is still loaded
     ;({ meta, id, path, markers, totalFrames, bxSources } = d)
     activeMarkers = markers
     lastHighlightedMarker = -1
@@ -711,17 +750,25 @@ function setupPlayer(data) {
 
     // The first video's markup used a <source> child; drop it so it can never
     // win over the src we set below.
+    const url = videoUrlFor(meta, id)
+    const buffered = video.has(url)
     video.pause()
-    video.querySelectorAll('source').forEach((s) => s.remove())
-    video.removeAttribute('src')
-    video.load()
+    if (!buffered) {
+      video.drop()
+      video.querySelectorAll('source').forEach((s) => s.remove())
+      video.removeAttribute('src')
+      video.load()
+    }
 
     engine.setOffset(typeof meta.offset === 'number' ? meta.offset / 1000 : 0)
     engine.resetSmoothTime()
     engine.loadBxData(path, totalFrames, bxSources[0].effects || [], bxSources[0]._peaks || [])
 
-    video.src = `${VIDEO_BASE}/${encodeURIComponent(id)}/${encodeURIComponent(meta.videoFile)}`
-    video.load()
+    if (buffered) video.swap()
+    else {
+      video.src = url
+      video.load()
+    }
     engine.resizeCanvas()
     video.play().catch(() => {})
 

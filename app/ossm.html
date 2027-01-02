@@ -42,7 +42,8 @@
         <button type="button" id="link" class="ctrl-btn active" aria-pressed="true" title="In and Out locked together"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path id="shackle" d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
         <div class="col"><div class="pad" id="outPad"><b></b><i></i></div><span id="outVal"></span><select class="settings-select" id="outTrans" style="min-width:0"></select><select class="settings-select" id="outEase" style="min-width:0"></select></div>
       </div>
-            <div class="f" style="justify-content:center"><button type="button" class="settings-btn settings-btn-secondary" id="tap" style="padding:.8rem 2.5rem">Tap tempo</button><span id="bpm"></span></div>
+            <div class="f" style="justify-content:center"><button type="button" class="settings-btn settings-btn-secondary" id="tap" style="padding:.8rem 2.5rem">Tap tempo</button></div>
+      <div class="f" style="justify-content:center"><label>BPM <input type="number" class="settings-number" id="bpmInput" min="1" step="any" style="width:6rem"></label><span id="bpm" aria-live="polite"></span></div>
       <p class="settings-hint">Click or drag: higher is faster. Speed eases to the dashed line. Bottom stops at once.</p>
     </div>
   </section>
